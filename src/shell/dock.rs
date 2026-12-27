@@ -82,8 +82,9 @@ impl DarkGlassDock {
         let content_w: f32 = self
             .items
             .iter()
-            .map(|item| BASE_ICON_DIAM * item.scale.value.clamp(0.8, 1.6) + ICON_GAP)
-            .sum();
+            .map(|item| BASE_ICON_DIAM * item.scale.value.clamp(0.8, 1.6))
+            .sum::<f32>()
+            + (self.items.len().saturating_sub(1) as f32) * ICON_GAP;
         let full_w = (DOCK_PAD_X * 2.0 + content_w).max(HANDLE_W);
         let w = HANDLE_W + (full_w - HANDLE_W) * vis;
 
@@ -94,12 +95,14 @@ impl DarkGlassDock {
 
     pub fn step_animation(&mut self, dt: f32, cursor: Option<(f32, f32)>, fullscreen_game: bool) {
         let was_visible = self.visibility.target > 0.5;
+        let center_x = self.screen_w as f32 * 0.5;
         let reveal_zone = cursor
-            .map(|(_, cy)| {
+            .map(|(cx, cy)| {
+                let in_center_x = (cx - center_x).abs() <= 360.0;
                 if was_visible {
-                    cy >= (self.screen_h as f32 - 98.0)
+                    in_center_x && cy >= (self.screen_h as f32 - 98.0)
                 } else {
-                    cy >= (self.screen_h as f32 - 6.0)
+                    in_center_x && cy >= (self.screen_h as f32 - 6.0)
                 }
             })
             .unwrap_or(false);
@@ -156,15 +159,14 @@ impl DarkGlassDock {
         let mut cursor_x = dx + DOCK_PAD_X;
         let mut out = Vec::with_capacity(self.items.len());
 
-        for item in &self.items {
+        for (i, item) in self.items.iter().enumerate() {
             let scale = item.scale.value.clamp(0.8, 1.6);
             let diam = BASE_ICON_DIAM * scale;
-            let slot_w = diam + ICON_GAP;
-            let cx = cursor_x + slot_w * 0.5;
+            let cx = cursor_x + diam * 0.5;
             let lift = (scale - 1.0).max(0.0) * 26.0;
             let cy = dy + dh * 0.5 - 3.0 - lift;
             out.push((cx, cy, diam));
-            cursor_x += slot_w;
+            cursor_x += diam + if i + 1 < self.items.len() { ICON_GAP } else { 0.0 };
         }
         out
     }

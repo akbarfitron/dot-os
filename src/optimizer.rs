@@ -11,7 +11,9 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ,
     REG_VALUE_TYPE,
 };
-use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_REMOVE, APPBARDATA};
+use windows::Win32::UI::Shell::{
+    SHAppBarMessage, ABM_GETSTATE, ABM_REMOVE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible, IsZoomed,
     SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, SM_CXSCREEN, SM_CYSCREEN,
@@ -562,6 +564,7 @@ unsafe extern "system" fn refit_maximized_window_cb(hwnd: HWND, lparam: LPARAM) 
 pub struct ShellGuard {
     taskbar_hidden: bool,
     orig_work_area: Option<RECT>,
+    orig_taskbar_state: Option<isize>,
     appbar_hwnd: isize,
 }
 
@@ -576,14 +579,33 @@ impl ShellGuard {
         Self {
             taskbar_hidden: false,
             orig_work_area: None,
+            orig_taskbar_state: None,
             appbar_hwnd: 0,
         }
     }
 
-    /// Hides the native Windows taskbar (primary + secondary), sets desktop work area to
-    /// TRUE 100% fullscreen `(0, 0, sw, sh)`, and refits currently maximized windows so apps
-    /// fill the entire screen from top to bottom while top/bottom bars auto-hide on hover.
+    /// Switches native Windows taskbar to `ABS_AUTOHIDE` (so Windows 11 actually releases
+    /// the 48px bottom AppBar reservation!), hides `Shell_TrayWnd`, sets desktop work area
+    /// to TRUE 100% fullscreen `(0, 0, sw, sh)`, and refits currently maximized windows.
     pub fn engage_desktop_shell(&mut self, _top_margin_px: i32, overlay_hwnd: HWND) {
+        unsafe {
+            let class_w = to_wide("Shell_TrayWnd");
+            if let Ok(tray_hwnd) = FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) {
+                if !tray_hwnd.is_invalid() {
+                    let mut abd = APPBARDATA {
+                        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                        hWnd: tray_hwnd,
+                        ..Default::default()
+                    };
+                    if self.orig_taskbar_state.is_none() {
+                        let cur = SHAppBarMessage(ABM_GETSTATE, &mut abd) as isize;
+                        self.orig_taskbar_state = Some(cur);
+                    }
+                    abd.lParam = LPARAM(ABS_AUTOHIDE as isize);
+                    let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+                }
+            }
+        }
         self.hide_windows_taskbar();
         unsafe {
             let mut orig = RECT::default();
@@ -652,6 +674,22 @@ impl ShellGuard {
                 let _ = SHAppBarMessage(ABM_REMOVE, &mut abd);
             }
             self.appbar_hwnd = 0;
+        }
+        if let Some(orig_state) = self.orig_taskbar_state.take() {
+            let class_w = to_wide("Shell_TrayWnd");
+            if let Ok(tray_hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
+                if !tray_hwnd.is_invalid() {
+                    let mut abd = APPBARDATA {
+                        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                        hWnd: tray_hwnd,
+                        lParam: LPARAM(orig_state),
+                        ..Default::default()
+                    };
+                    unsafe {
+                        let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+                    }
+                }
+            }
         }
         for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
             let class_w = to_wide(cls);
