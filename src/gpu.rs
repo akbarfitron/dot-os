@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -11,7 +12,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Device5, ID2D1DeviceContext5, ID2D1Factory6,
+    D2D1CreateFactory, ID2D1Device5, ID2D1DeviceContext5, ID2D1Factory6, ID2D1SvgDocument,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
 };
@@ -148,13 +149,17 @@ impl FontPalette {
 
 pub struct SvgIconCache {
     icons: HashMap<String, String>,
+    doc_cache: RefCell<HashMap<(String, String), ID2D1SvgDocument>>,
 }
 
 impl SvgIconCache {
     pub fn load_from_dir(dir: &Path) -> Self {
         let mut icons = HashMap::new();
         let Ok(entries) = std::fs::read_dir(dir) else {
-            return Self { icons };
+            return Self {
+                icons,
+                doc_cache: RefCell::new(HashMap::new()),
+            };
         };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -173,7 +178,10 @@ impl SvgIconCache {
                 icons.insert(stem.to_lowercase(), contents);
             }
         }
-        Self { icons }
+        Self {
+            icons,
+            doc_cache: RefCell::new(HashMap::new()),
+        }
     }
 
     pub fn get_raw(&self, name: &str) -> Option<&str> {
@@ -188,6 +196,7 @@ impl SvgIconCache {
     }
 
     /// Renders a cached 192x192 Nothing-LawnIcons SVG onto `dc` at `(x, y)` scaled to `size`.
+    /// Caches compiled `ID2D1SvgDocument` instances per `(icon_name, tint_hex)`.
     pub fn draw_icon(
         &self,
         dc: &ID2D1DeviceContext5,
@@ -197,40 +206,51 @@ impl SvgIconCache {
         size: f32,
         tint_hex: &str,
     ) -> bool {
-        let Some(raw) = self.get_raw(name) else {
-            return false;
-        };
-        let tinted = tint_svg_markup(raw, tint_hex);
-        let bytes = tinted.as_bytes();
-        if bytes.is_empty() {
-            return false;
-        }
-
-        unsafe {
-            let Ok(hglobal) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else {
+        let key = (name.to_lowercase(), tint_hex.to_string());
+        let cached = self.doc_cache.borrow().get(&key).cloned();
+        let svg_doc = if let Some(cached) = cached {
+            cached
+        } else {
+            let Some(raw) = self.get_raw(&key.0) else {
                 return false;
             };
-            let ptr = GlobalLock(hglobal);
-            if ptr.is_null() {
-                let _ = GlobalFree(hglobal);
+            let tinted = tint_svg_markup(raw, tint_hex);
+            let bytes = tinted.as_bytes();
+            if bytes.is_empty() {
                 return false;
             }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
-            let _ = GlobalUnlock(hglobal);
 
-            let Ok(stream) = CreateStreamOnHGlobal(hglobal, true) else {
-                let _ = GlobalFree(hglobal);
-                return false;
-            };
+            let created = unsafe {
+                let Ok(hglobal) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else {
+                    return false;
+                };
+                let ptr = GlobalLock(hglobal);
+                if ptr.is_null() {
+                    let _ = GlobalFree(hglobal);
+                    return false;
+                }
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+                let _ = GlobalUnlock(hglobal);
 
-            let viewport = D2D_SIZE_F {
-                width: 192.0,
-                height: 192.0,
-            };
-            let Ok(svg_doc) = dc.CreateSvgDocument(&stream, viewport) else {
-                return false;
-            };
+                let Ok(stream) = CreateStreamOnHGlobal(hglobal, true) else {
+                    let _ = GlobalFree(hglobal);
+                    return false;
+                };
 
+                let viewport = D2D_SIZE_F {
+                    width: 192.0,
+                    height: 192.0,
+                };
+                let Ok(doc) = dc.CreateSvgDocument(&stream, viewport) else {
+                    return false;
+                };
+                doc
+            };
+            self.doc_cache.borrow_mut().insert(key, created.clone());
+            created
+        };
+
+        unsafe {
             let mut prev = Matrix3x2::default();
             dc.GetTransform(&mut prev);
 

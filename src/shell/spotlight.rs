@@ -272,6 +272,30 @@ impl SpotlightOverlay {
         self.selected_idx = 0;
     }
 
+    pub fn select_prev(&mut self) {
+        self.selected_idx = self.selected_idx.saturating_sub(1);
+    }
+
+    pub fn select_next(&mut self) {
+        let len = self.filtered_apps().len();
+        if len == 0 {
+            self.selected_idx = 0;
+        } else {
+            self.selected_idx = (self.selected_idx + 1).min(len - 1);
+        }
+    }
+
+    pub fn modal_rect(&self, screen_w: u32, screen_h: u32) -> (f32, f32, f32, f32) {
+        let sw = screen_w as f32;
+        let sh = screen_h as f32;
+        let modal_w = 640.0_f32.min((sw - 40.0).max(320.0));
+        let library_mode = self.show_library && self.query.is_empty();
+        let modal_h = if library_mode { 460.0 } else { 420.0 };
+        let mx = (sw - modal_w) * 0.5;
+        let my = ((sh - modal_h) * 0.40).max(48.0);
+        (mx, my, modal_w, modal_h)
+    }
+
     pub fn math_result(&self) -> Option<f64> {
         eval_math_expr(&self.query)
     }
@@ -303,13 +327,8 @@ impl SpotlightOverlay {
         }
         let a = if self.open { alpha.max(0.05) } else { alpha };
 
-        let sw = screen_w as f32;
-        let sh = screen_h as f32;
-        let modal_w = 640.0_f32.min((sw - 40.0).max(320.0));
         let library_mode = self.show_library && self.query.is_empty();
-        let modal_h = if library_mode { 460.0 } else { 420.0 };
-        let mx = (sw - modal_w) * 0.5;
-        let my = ((sh - modal_h) * 0.40).max(48.0);
+        let (mx, my, modal_w, modal_h) = self.modal_rect(screen_w, screen_h);
 
         let modal_bg = rgba_f(9, 9, 13, (0xE8 as f32 / 255.0) * a);
         let modal_rim = rgba_f(255, 255, 255, (0x28 as f32 / 255.0) * a);
@@ -754,5 +773,38 @@ mod tests {
         spot.close();
         assert!(!spot.open);
         assert_eq!(spot.anim.target, 0.0);
+    }
+
+    #[test]
+    fn spotlight_selection_clamps_within_filtered_bounds() {
+        let cfg = AppConfig::default();
+        let mut spot = SpotlightOverlay::new(&cfg);
+        spot.open_search();
+        assert_eq!(spot.selected_idx, 0);
+
+        // Prev at 0 stays at 0.
+        spot.select_prev();
+        assert_eq!(spot.selected_idx, 0);
+
+        // Next clamps at len - 1.
+        let count = spot.filtered_apps().len();
+        assert!(count > 1);
+        for _ in 0..(count + 5) {
+            spot.select_next();
+        }
+        assert_eq!(spot.selected_idx, count - 1);
+
+        spot.select_prev();
+        assert_eq!(spot.selected_idx, count - 2);
+
+        // Empty filter result resets & clamps cleanly to 0.
+        for ch in "zzzz_nonexistent_app_xyz".chars() {
+            spot.type_char(ch);
+        }
+        assert!(spot.filtered_apps().is_empty());
+        spot.select_next();
+        assert_eq!(spot.selected_idx, 0);
+        spot.select_prev();
+        assert_eq!(spot.selected_idx, 0);
     }
 }

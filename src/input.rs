@@ -10,8 +10,8 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_OEM_COMMA, VK_OEM_MINUS,
-    VK_OEM_PERIOD, VK_OEM_PLUS, VK_OEM_2, VK_RETURN, VK_SHIFT, VK_SPACE,
+    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_MENU, VK_OEM_2, VK_OEM_COMMA,
+    VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RETURN, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
@@ -32,6 +32,8 @@ pub enum HotkeyEvent {
     KeyBackspace,
     KeyEnter,
     KeyEscape,
+    KeyUp,
+    KeyDown,
 }
 
 static HOOK_TX: OnceLock<Mutex<Option<Sender<HotkeyEvent>>>> = OnceLock::new();
@@ -81,6 +83,12 @@ pub fn classify_key(
     }
     if vk == VK_BACK.0 as u32 {
         return Some(HotkeyEvent::KeyBackspace);
+    }
+    if vk == VK_UP.0 as u32 {
+        return Some(HotkeyEvent::KeyUp);
+    }
+    if vk == VK_DOWN.0 as u32 {
+        return Some(HotkeyEvent::KeyDown);
     }
 
     vk_to_ascii_char(vk, shift).map(HotkeyEvent::KeyChar)
@@ -174,7 +182,7 @@ impl KeyboardHookHandle {
 
                 if let Ok(hhook) = hook {
                     let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+                    while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
                     let _ = UnhookWindowsHookEx(hhook);
                 }
 
@@ -274,6 +282,14 @@ mod tests {
         assert_eq!(
             classify_key(VK_ESCAPE.0 as u32, false, false, false, true),
             Some(HotkeyEvent::KeyEscape)
+        );
+        assert_eq!(
+            classify_key(VK_UP.0 as u32, false, false, false, true),
+            Some(HotkeyEvent::KeyUp)
+        );
+        assert_eq!(
+            classify_key(VK_DOWN.0 as u32, false, false, false, true),
+            Some(HotkeyEvent::KeyDown)
         );
     }
 }

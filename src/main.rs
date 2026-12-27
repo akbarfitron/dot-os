@@ -56,7 +56,7 @@ fn acquire_single_instance() -> Option<SingleInstanceGuard> {
         let handle = CreateMutexW(
             std::ptr::null(),
             1,
-            w!("Global\\NothingDesktopOS_SingleInstance_v1"),
+            w!("Local\\NothingDesktopOS_SingleInstance_v1"),
         );
         if handle.is_invalid() {
             return None;
@@ -345,6 +345,13 @@ fn main() {
     let (kbd_hook, kbd_rx) = KeyboardHookHandle::spawn();
     let mut last_tick = Instant::now();
     let mut running = true;
+    let mut dirty = true;
+    let mut was_animating = false;
+    let mut last_time_hm = String::new();
+    let mut last_fullscreen_game = false;
+    let mut last_hover_idx: Option<usize> = None;
+    let mut last_toast_count: usize = 0;
+    let mut last_held_count: usize = 0;
 
     while running {
         // 1. Drain Win32 window messages & route overlay clicks
@@ -355,16 +362,21 @@ fn main() {
                 break;
             }
             if msg.message == WM_LBUTTONDOWN {
+                dirty = true;
                 let x = (msg.lParam.0 as u32 & 0xFFFF) as i16 as f32;
                 let y = ((msg.lParam.0 as u32 >> 16) & 0xFFFF) as i16 as f32;
 
                 if lockscreen.locked {
                     lockscreen.trigger_unlock();
                 } else if spotlight.open {
-                    if let Some(app) = spotlight.filtered_apps().get(spotlight.selected_idx).copied() {
-                        let target = app.target.clone();
-                        spotlight.close();
-                        launch_target(&target);
+                    if point_in_rect(x, y, spotlight.modal_rect(screen_w, screen_h)) {
+                        if let Some(app) =
+                            spotlight.filtered_apps().get(spotlight.selected_idx).copied()
+                        {
+                            let target = app.target.clone();
+                            spotlight.close();
+                            launch_target(&target);
+                        }
                     } else {
                         spotlight.close();
                     }
@@ -396,7 +408,11 @@ fn main() {
                     } else {
                         control_center.toggle();
                     }
-                } else {
+                } else if notifications.drawer_open
+                    && !point_in_rect(x, y, notifications.drawer_rect(screen_w))
+                {
+                    notifications.close_drawer();
+                } else if !notifications.drawer_open {
                     match menubar.hit_test(x, y) {
                         MenuBarAction::ToggleControlCenter => control_center.toggle(),
                         MenuBarAction::ToggleNotifications => {
@@ -423,6 +439,7 @@ fn main() {
 
         // 2. Drain dedicated WH_KEYBOARD_LL hotkey events
         while let Ok(ev) = kbd_rx.try_recv() {
+            dirty = true;
             match ev {
                 HotkeyEvent::EmergencyRestoreExplorer => {
                     ShellGuard::restore_explorer_emergency();
@@ -492,6 +509,16 @@ fn main() {
                         spotlight.backspace();
                     }
                 }
+                HotkeyEvent::KeyUp => {
+                    if spotlight.open {
+                        spotlight.select_prev();
+                    }
+                }
+                HotkeyEvent::KeyDown => {
+                    if spotlight.open {
+                        spotlight.select_next();
+                    }
+                }
                 HotkeyEvent::KeyEnter => {
                     if notifications.reply_open {
                         if let Some(dispatch) = notifications.submit_gaming_reply() {
@@ -517,6 +544,8 @@ fn main() {
                         let prev = notifications.cancel_gaming_reply();
                         restore_foreground(prev);
                         surface.set_click_through(true);
+                    } else if notifications.drawer_open {
+                        notifications.close_drawer();
                     } else if spotlight.open {
                         spotlight.close();
                     } else if control_center.open {
@@ -550,10 +579,15 @@ fn main() {
                 let over_menubar = !fullscreen_game
                     && (point_in_rect(cx, cy, menubar.left_pill_rect())
                         || point_in_rect(cx, cy, menubar.right_pill_rect()));
-                let over_dock = dock.visible_height() > 6.0 && point_in_rect(cx, cy, dock.dock_rect());
+                let over_dock = dock.visible_height() > 6.0 && {
+                    let (dx, dy, dw, dh) = dock.dock_rect();
+                    point_in_rect(cx, cy, (dx, dy - 14.0, dw, dh + 14.0))
+                };
                 let over_cc =
                     control_center.open && point_in_rect(cx, cy, control_center.panel_rect());
-                over_menubar || over_dock || over_cc
+                let over_drawer = notifications.drawer_open
+                    && point_in_rect(cx, cy, notifications.drawer_rect(screen_w));
+                over_menubar || over_dock || over_cc || over_drawer
             })
             .unwrap_or(false);
 
@@ -564,38 +598,7 @@ fn main() {
         surface.set_click_through(!interactive);
         kbd_hook.set_text_capture(notifications.reply_open || spotlight.open || lockscreen.locked);
 
-        // 4. Render frame
-        let (time_hm, date_line) = local_clock_strings();
-        let bar_state = MenuBarState {
-            time_text: time_hm.clone(),
-            now_playing: None,
-            unread_notifs: notifications.active_toasts.len() + notifications.held_count,
-            game_mode: control_center.game_mode || fullscreen_game,
-        };
-
-        if let Ok(dc) = surface.begin_draw() {
-            if !fullscreen_game {
-                menubar.render(dc, &gpu.fonts, &bar_state);
-            }
-            dock.render(dc, &gpu.fonts, &svgs);
-            control_center.render(dc, &gpu.fonts, &svgs);
-            notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs);
-            spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
-            lockscreen.render(
-                dc,
-                &gpu.fonts,
-                &svgs,
-                screen_w,
-                screen_h,
-                &time_hm,
-                &date_line,
-            );
-            let _ = surface.end_draw();
-        }
-
-        // 5. Adaptive sleep (~7ms active animation, ~33ms idle or fullscreen game)
         let dock_animating = !dock.visibility.is_settled()
-            || dock.hovered_idx.is_some()
             || dock.items.iter().any(|i| !i.scale.is_settled());
         let is_animating = dock_animating
             || !control_center.anim.is_settled()
@@ -603,7 +606,70 @@ fn main() {
             || !lockscreen.opacity.is_settled()
             || lockscreen.unlock_ripple.active;
 
-        let sleep_ms = if is_animating { 7 } else { 33 };
+        let (time_hm, date_line) = local_clock_strings();
+        if time_hm != last_time_hm {
+            dirty = true;
+            last_time_hm = time_hm.clone();
+        }
+        if fullscreen_game != last_fullscreen_game {
+            dirty = true;
+            last_fullscreen_game = fullscreen_game;
+        }
+        if dock.hovered_idx != last_hover_idx {
+            dirty = true;
+            last_hover_idx = dock.hovered_idx;
+        }
+        let toast_count = notifications.active_toasts.len();
+        if toast_count != last_toast_count || notifications.held_count != last_held_count {
+            dirty = true;
+            last_toast_count = toast_count;
+            last_held_count = notifications.held_count;
+        }
+        if is_animating || was_animating || !notifications.active_toasts.is_empty() {
+            dirty = true;
+        }
+        was_animating = is_animating;
+
+        // 4. Render frame only when dirty (skip redundant idle/fullscreen Presents)
+        if dirty {
+            let bar_state = MenuBarState {
+                time_text: time_hm.clone(),
+                now_playing: None,
+                unread_notifs: notifications.active_toasts.len() + notifications.held_count,
+                game_mode: control_center.game_mode || fullscreen_game,
+            };
+
+            if let Ok(dc) = surface.begin_draw() {
+                if !fullscreen_game {
+                    menubar.render(dc, &gpu.fonts, &bar_state);
+                    notifications.render_drawer(dc, &gpu.fonts, &svgs, screen_w);
+                }
+                dock.render(dc, &gpu.fonts, &svgs);
+                control_center.render(dc, &gpu.fonts, &svgs);
+                notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs);
+                spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
+                lockscreen.render(
+                    dc,
+                    &gpu.fonts,
+                    &svgs,
+                    screen_w,
+                    screen_h,
+                    &time_hm,
+                    &date_line,
+                );
+                let _ = surface.end_draw();
+            }
+            dirty = false;
+        }
+
+        // 5. Adaptive sleep (~7ms active animation, ~16ms idle desktop, ~33ms fullscreen game)
+        let sleep_ms = if is_animating {
+            7
+        } else if fullscreen_game {
+            33
+        } else {
+            16
+        };
         std::thread::sleep(Duration::from_millis(sleep_ms));
     }
 }

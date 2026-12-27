@@ -113,9 +113,25 @@ impl NotificationEngine {
         }
     }
 
-    /// Returns `true` whenever neither the inline reply box nor the drawer is open.
+    /// Returns `true` whenever the inline reply box is closed.
+    /// `drawer_open` is hit-tested via `drawer_rect()` so it never traps fullscreen clicks.
     pub fn is_click_through(&self) -> bool {
-        !self.reply_open && !self.drawer_open
+        !self.reply_open
+    }
+
+    pub fn close_drawer(&mut self) {
+        self.drawer_open = false;
+    }
+
+    /// Compact top-right notification summary card rect `(x, y, w, h)`.
+    pub fn drawer_rect(&self, screen_w: u32) -> (f32, f32, f32, f32) {
+        let w = 340.0_f32.min((screen_w as f32 - 32.0).max(240.0));
+        let x = (screen_w as f32 - w - 16.0).max(16.0);
+        let y = 52.0;
+        let rows = self.active_toasts.len().max(1) as f32;
+        let footer = if self.held_count > 0 { 26.0 } else { 0.0 };
+        let h = 46.0 + rows * 52.0 + footer + 10.0;
+        (x, y, w, h)
     }
 
     /// Opens inline reply for the latest active toast, capturing `prev_game_hwnd` to restore later.
@@ -400,6 +416,168 @@ impl NotificationEngine {
             }
         }
     }
+
+    /// Renders a compact top-right dark-glass notification summary card when `drawer_open` is true.
+    pub fn render_drawer(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        fonts: &FontPalette,
+        svgs: &SvgIconCache,
+        screen_w: u32,
+    ) {
+        if !self.drawer_open {
+            return;
+        }
+
+        let (x, y, w, h) = self.drawer_rect(screen_w);
+        let glass_bg = rgba_f(11, 11, 15, 0.90);
+        let rim_color = rgba_f(255, 255, 255, 0.16);
+        let row_bg = rgba_f(22, 22, 27, 0.92);
+        let white_color = hex_color(0xFFFFFF, 1.0);
+        let muted_color = hex_color(0xFFFFFF, 0.62);
+        let green_color = hex_color(COLOR_WHATSAPP_GREEN, 1.0);
+
+        unsafe {
+            let Ok(glass_brush) = dc.CreateSolidColorBrush(&glass_bg, None) else {
+                return;
+            };
+            let Ok(rim_brush) = dc.CreateSolidColorBrush(&rim_color, None) else {
+                return;
+            };
+            let Ok(row_brush) = dc.CreateSolidColorBrush(&row_bg, None) else {
+                return;
+            };
+            let Ok(white_brush) = dc.CreateSolidColorBrush(&white_color, None) else {
+                return;
+            };
+            let Ok(muted_brush) = dc.CreateSolidColorBrush(&muted_color, None) else {
+                return;
+            };
+            let Ok(green_brush) = dc.CreateSolidColorBrush(&green_color, None) else {
+                return;
+            };
+
+            let Ok(header_fmt) = fonts.format(FONT_MONO, 10.5, true, false) else {
+                return;
+            };
+            let _ = header_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let Ok(sender_fmt) = fonts.format(FONT_SANS, 12.5, true, false) else {
+                return;
+            };
+            let _ = sender_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let Ok(msg_fmt) = fonts.format(FONT_SANS, 11.5, false, false) else {
+                return;
+            };
+            let _ = msg_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
+            let card_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: x,
+                    top: y,
+                    right: x + w,
+                    bottom: y + h,
+                },
+                radiusX: 20.0,
+                radiusY: 20.0,
+            };
+            dc.FillRoundedRectangle(&card_rr, &glass_brush);
+            dc.DrawRoundedRectangle(&card_rr, &rim_brush, 1.0, None);
+
+            draw_text(
+                dc,
+                "NOTIFICATIONS",
+                &header_fmt,
+                &muted_brush,
+                x + 16.0,
+                y + 12.0,
+                x + w - 70.0,
+                y + 34.0,
+            );
+            draw_text(
+                dc,
+                "[ESC]",
+                &header_fmt,
+                &muted_brush,
+                x + w - 58.0,
+                y + 12.0,
+                x + w - 14.0,
+                y + 34.0,
+            );
+
+            let mut row_y = y + 44.0;
+            if self.active_toasts.is_empty() {
+                draw_text(
+                    dc,
+                    "All quiet — no active notifications",
+                    &msg_fmt,
+                    &muted_brush,
+                    x + 16.0,
+                    row_y,
+                    x + w - 16.0,
+                    row_y + 44.0,
+                );
+                row_y += 52.0;
+            } else {
+                for toast in self.active_toasts.iter().rev() {
+                    let item_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: x + 12.0,
+                            top: row_y,
+                            right: x + w - 12.0,
+                            bottom: row_y + 46.0,
+                        },
+                        radiusX: 14.0,
+                        radiusY: 14.0,
+                    };
+                    dc.FillRoundedRectangle(&item_rr, &row_brush);
+
+                    let is_whatsapp = toast.app_name.eq_ignore_ascii_case("whatsapp");
+                    let stem = toast
+                        .icon_svg
+                        .strip_suffix(".svg")
+                        .unwrap_or(&toast.icon_svg);
+                    let tint = if is_whatsapp { "#25D366" } else { "#FFFFFF" };
+                    let _ = svgs.draw_icon(dc, stem, x + 24.0, row_y + 13.0, 20.0, tint);
+
+                    draw_text(
+                        dc,
+                        &toast.sender,
+                        &sender_fmt,
+                        if is_whatsapp { &green_brush } else { &white_brush },
+                        x + 54.0,
+                        row_y + 4.0,
+                        x + w - 20.0,
+                        row_y + 23.0,
+                    );
+                    draw_text(
+                        dc,
+                        &toast.message,
+                        &msg_fmt,
+                        &muted_brush,
+                        x + 54.0,
+                        row_y + 22.0,
+                        x + w - 20.0,
+                        row_y + 42.0,
+                    );
+                    row_y += 52.0;
+                }
+            }
+
+            if self.held_count > 0 {
+                let held_text = format!("+{} held during fullscreen game", self.held_count);
+                draw_text(
+                    dc,
+                    &held_text,
+                    &header_fmt,
+                    &muted_brush,
+                    x + 16.0,
+                    row_y,
+                    x + w - 16.0,
+                    row_y + 22.0,
+                );
+            }
+        }
+    }
 }
 
 unsafe fn draw_text(
@@ -511,5 +689,18 @@ mod tests {
         // Remaining TTL is 2.5s; advancing 3.0s auto-expires the toast.
         engine.step(3.0);
         assert!(engine.active_toasts.is_empty());
+    }
+
+    #[test]
+    fn drawer_does_not_trap_fullscreen_clicks_and_closes_cleanly() {
+        let mut engine = NotificationEngine::new(vec!["WhatsApp".into()]);
+        engine.drawer_open = true;
+        // Drawer must never turn the full overlay non-click-through; hit-testing uses drawer_rect().
+        assert!(engine.is_click_through());
+        let (x, y, w, h) = engine.drawer_rect(1920);
+        assert!(x > 1500.0 && y == 52.0 && w == 340.0 && h > 90.0);
+
+        engine.close_drawer();
+        assert!(!engine.drawer_open);
     }
 }
