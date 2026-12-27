@@ -3,13 +3,18 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, RECT, WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ,
     REG_VALUE_TYPE,
 };
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_HIDE, SW_SHOW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetSystemMetrics, ShowWindow, SystemParametersInfoW, SM_CXSCREEN, SM_CYSCREEN,
+    SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA, SW_HIDE, SW_SHOW,
+};
 
 const PATH_EXPLORER_ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const VAL_TASKBAR_DA: &str = "TaskbarDa";
@@ -521,9 +526,10 @@ pub fn restore_all_defaults(backup_path: &Path) -> Vec<TweakResult> {
 }
 
 /// Win32 Taskbar & `explorer.exe` safety guard. Automatically restores the
-/// taskbar on drop if it was hidden by this guard.
+/// taskbar and original desktop work area on drop if modified by this guard.
 pub struct ShellGuard {
     taskbar_hidden: bool,
+    orig_work_area: Option<RECT>,
 }
 
 impl Default for ShellGuard {
@@ -536,28 +542,78 @@ impl ShellGuard {
     pub fn new() -> Self {
         Self {
             taskbar_hidden: false,
+            orig_work_area: None,
+        }
+    }
+
+    /// Hides the native Windows taskbar (primary + secondary) and reserves `top_margin_px`
+    /// at the top of the primary monitor so maximized apps never overlap the Nothing Menu Bar.
+    pub fn engage_desktop_shell(&mut self, top_margin_px: i32) {
+        self.hide_windows_taskbar();
+        unsafe {
+            let mut orig = RECT::default();
+            if SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut orig as *mut RECT as *mut std::ffi::c_void),
+                Default::default(),
+            )
+            .is_ok()
+            {
+                if self.orig_work_area.is_none() {
+                    self.orig_work_area = Some(orig);
+                }
+                let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+                let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+                let mut new_wa = RECT {
+                    left: 0,
+                    top: top_margin_px.max(0),
+                    right: sw,
+                    bottom: sh,
+                };
+                let _ = SystemParametersInfoW(
+                    SPI_SETWORKAREA,
+                    0,
+                    Some(&mut new_wa as *mut RECT as *mut std::ffi::c_void),
+                    SPIF_SENDCHANGE,
+                );
+            }
         }
     }
 
     pub fn hide_windows_taskbar(&mut self) {
-        let class_w = to_wide("Shell_TrayWnd");
-        if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
-            if !hwnd.is_invalid() {
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
+        for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            let class_w = to_wide(cls);
+            if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
+                if !hwnd.is_invalid() {
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
+                    self.taskbar_hidden = true;
                 }
-                self.taskbar_hidden = true;
             }
         }
     }
 
     pub fn restore_windows_taskbar(&mut self) {
-        let class_w = to_wide("Shell_TrayWnd");
-        if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
-            if !hwnd.is_invalid() {
-                unsafe {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
+        for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            let class_w = to_wide(cls);
+            if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
+                if !hwnd.is_invalid() {
+                    unsafe {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                    }
                 }
+            }
+        }
+        if let Some(mut orig) = self.orig_work_area.take() {
+            unsafe {
+                let _ = SystemParametersInfoW(
+                    SPI_SETWORKAREA,
+                    0,
+                    Some(&mut orig as *mut RECT as *mut std::ffi::c_void),
+                    SPIF_SENDCHANGE,
+                );
             }
         }
         self.taskbar_hidden = false;
@@ -565,13 +621,16 @@ impl ShellGuard {
 
     /// Emergency recovery: unhides `Shell_TrayWnd`, or launches `explorer.exe` if missing.
     pub fn restore_explorer_emergency() {
-        let class_w = to_wide("Shell_TrayWnd");
-        match unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
-            Ok(hwnd) if !hwnd.is_invalid() => unsafe {
-                let _ = ShowWindow(hwnd, SW_SHOW);
-            },
-            _ => {
-                let _ = std::process::Command::new("explorer.exe").spawn();
+        for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            let class_w = to_wide(cls);
+            match unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
+                Ok(hwnd) if !hwnd.is_invalid() => unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                },
+                _ if cls == "Shell_TrayWnd" => {
+                    let _ = std::process::Command::new("explorer.exe").spawn();
+                }
+                _ => {}
             }
         }
     }
@@ -579,7 +638,7 @@ impl ShellGuard {
 
 impl Drop for ShellGuard {
     fn drop(&mut self) {
-        if self.taskbar_hidden {
+        if self.taskbar_hidden || self.orig_work_area.is_some() {
             self.restore_windows_taskbar();
         }
     }

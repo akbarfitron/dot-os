@@ -292,6 +292,9 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
         }
     };
 
+    let mut shell_guard = ShellGuard::new();
+    shell_guard.engage_desktop_shell(52);
+
     let menubar = SplitMenuBar::new(screen_w);
     let mut dock = DarkGlassDock::new_headless(screen_w, screen_h, cfg);
     let control_center = ControlCenter::new(screen_w, cfg);
@@ -386,6 +389,9 @@ fn main() {
             return;
         }
     };
+
+    let mut shell_guard = ShellGuard::new();
+    shell_guard.engage_desktop_shell(52);
 
     let menubar = SplitMenuBar::new(screen_w);
     let mut dock = DarkGlassDock::new_headless(screen_w, screen_h, &cfg);
@@ -535,7 +541,13 @@ fn main() {
                         notch.close();
                     }
                 } else if clock_popover.open {
-                    if !point_in_rect(x, y, clock_popover.panel_rect()) {
+                    if clock_popover.hit_test_demo_wa(x, y) {
+                        clock_popover.close();
+                        notifications.push_toast(
+                            Toast::whatsapp("Akbar (Tes WA)", "Push mid sekarang! Tekan Alt+R untuk balas."),
+                            false,
+                        );
+                    } else if !point_in_rect(x, y, clock_popover.panel_rect()) {
                         clock_popover.close();
                     }
                 } else if control_center.open {
@@ -641,9 +653,16 @@ fn main() {
             dirty = true;
             match ev {
                 HotkeyEvent::EmergencyRestoreExplorer => {
+                    shell_guard.restore_windows_taskbar();
                     ShellGuard::restore_explorer_emergency();
                     notifications.push_toast(
                         Toast::system("Explorer Restored", "Windows taskbar restored safely."),
+                        false,
+                    );
+                }
+                HotkeyEvent::DemoWhatsApp => {
+                    notifications.push_toast(
+                        Toast::whatsapp("Akbar (Tes WA)", "Push mid sekarang! Tekan Alt+R untuk balas."),
                         false,
                     );
                 }

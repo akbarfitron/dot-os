@@ -10,13 +10,15 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_MENU, VK_OEM_2,
-    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RETURN, VK_SHIFT, VK_SPACE, VK_UP,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_OEM_2,
+    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RETURN, VK_RWIN, VK_SHIFT,
+    VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-    HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT,
-    WM_SYSKEYDOWN,
+    HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,7 @@ pub enum HotkeyEvent {
     OpenSpotlight,
     OpenAppLibrary,
     OpenCustomize,
+    DemoWhatsApp,
     GamingReplyToggle,
     LockScreen,
     ToggleControlCenter,
@@ -42,6 +45,8 @@ pub enum HotkeyEvent {
 
 static HOOK_TX: OnceLock<Mutex<Option<Sender<HotkeyEvent>>>> = OnceLock::new();
 static CAPTURE_TEXT: AtomicBool = AtomicBool::new(false);
+static WIN_KEY_DOWN: AtomicBool = AtomicBool::new(false);
+static WIN_COMBO_USED: AtomicBool = AtomicBool::new(false);
 
 fn tx_slot() -> &'static Mutex<Option<Sender<HotkeyEvent>>> {
     HOOK_TX.get_or_init(|| Mutex::new(None))
@@ -64,6 +69,7 @@ pub fn classify_key(
             x if x == b'C' as u32 => Some(HotkeyEvent::ToggleControlCenter),
             x if x == b'S' as u32 => Some(HotkeyEvent::OpenCustomize),
             x if x == b'A' as u32 => Some(HotkeyEvent::OpenAppLibrary),
+            x if x == b'W' as u32 => Some(HotkeyEvent::DemoWhatsApp),
             x if x == b'Q' as u32 => Some(HotkeyEvent::Quit),
             _ => None,
         };
@@ -158,21 +164,73 @@ unsafe extern "system" fn low_level_keyboard_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
+    if code >= 0 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-        let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
-        let alt = (kb.flags.0 & LLKHF_ALTDOWN.0) != 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0;
-        let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
-        let capture = CAPTURE_TEXT.load(Ordering::Relaxed);
+        let msg = wparam.0 as u32;
+        let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+        let vk = kb.vkCode as u16;
 
-        if let Some(ev) = classify_key(kb.vkCode, ctrl, alt, shift, capture) {
-            // Non-blocking try_lock + channel send guarantees 0ms latency in games.
-            if let Ok(guard) = tx_slot().try_lock() {
-                if let Some(ref tx) = *guard {
-                    let _ = tx.send(ev);
+        // Intercept standalone Windows key tap (suppress native Start Menu, open Nothing Start Menu)
+        // while keeping ALL Win+* combos (Win+E, Win+D, Win+L, Win+Shift+S) 100% functional.
+        if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
+            if is_down {
+                if !WIN_KEY_DOWN.swap(true, Ordering::SeqCst) {
+                    WIN_COMBO_USED.store(false, Ordering::SeqCst);
+                }
+            } else if is_up {
+                let was_down = WIN_KEY_DOWN.swap(false, Ordering::SeqCst);
+                let combo = WIN_COMBO_USED.swap(false, Ordering::SeqCst);
+                if was_down && !combo {
+                    let dummy = [
+                        INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: VIRTUAL_KEY(0xFC),
+                                    ..Default::default()
+                                },
+                            },
+                        },
+                        INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: VIRTUAL_KEY(0xFC),
+                                    dwFlags: KEYEVENTF_KEYUP,
+                                    ..Default::default()
+                                },
+                            },
+                        },
+                    ];
+                    let _ = SendInput(&dummy, std::mem::size_of::<INPUT>() as i32);
+                    if let Ok(guard) = tx_slot().try_lock() {
+                        if let Some(ref tx) = *guard {
+                            let _ = tx.send(HotkeyEvent::OpenAppLibrary);
+                        }
+                    }
                 }
             }
-            return LRESULT(1);
+        } else if is_down && vk != 0xFC && WIN_KEY_DOWN.load(Ordering::SeqCst) {
+            WIN_COMBO_USED.store(true, Ordering::SeqCst);
+        }
+
+        if is_down {
+            let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
+            let alt =
+                (kb.flags.0 & LLKHF_ALTDOWN.0) != 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0;
+            let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
+            let capture = CAPTURE_TEXT.load(Ordering::Relaxed);
+
+            if let Some(ev) = classify_key(kb.vkCode, ctrl, alt, shift, capture) {
+                // Non-blocking try_lock + channel send guarantees 0ms latency in games.
+                if let Ok(guard) = tx_slot().try_lock() {
+                    if let Some(ref tx) = *guard {
+                        let _ = tx.send(ev);
+                    }
+                }
+                return LRESULT(1);
+            }
         }
     }
 

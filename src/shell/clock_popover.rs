@@ -46,6 +46,15 @@ impl ClockPopover {
         (x, 52.0, w, 320.0)
     }
 
+    /// Returns true if user clicked the "Mode Game · Overlay WA" card to trigger a live demo toast.
+    pub fn hit_test_demo_wa(&self, x: f32, y: f32) -> bool {
+        if !self.open {
+            return false;
+        }
+        let (px, py, pw, _) = self.panel_rect();
+        x >= px + 20.0 && x <= px + pw - 20.0 && y >= py + 182.0 && y <= py + 256.0
+    }
+
     pub fn render(&self, dc: &ID2D1DeviceContext5, fonts: &FontPalette, time_hm: &str, date_line: &str) {
         let alpha = self.anim.value.clamp(0.0, 1.0);
         if alpha <= 0.02 {
@@ -109,7 +118,7 @@ impl ClockPopover {
                 ID2D1RenderTarget::DrawText(dc, &s, &bfmt, &D2D_RECT_F { left: px + 34.0, top: py + 196.0, right: px + pw - 34.0, bottom: py + 218.0 }, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
             if let Ok(mfmt) = fonts.format(FONT_MONO, 10.5, true, false) {
-                let s: Vec<u16> = "● SIAP (ALT+R BALAS CEPAT)".encode_utf16().collect();
+                let s: Vec<u16> = "● KLIK DI SINI: TES NOTIF WA (CTRL+ALT+W)".encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(dc, &s, &mfmt, &D2D_RECT_F { left: px + 34.0, top: py + 224.0, right: px + pw - 34.0, bottom: py + 244.0 }, &green, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
 
