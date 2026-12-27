@@ -5,7 +5,7 @@ pub mod files;
 pub mod notes;
 
 pub use calculator::NothingCalculator;
-pub use files::{FileManagerAction, NothingFileManager};
+pub use files::{FileManagerAction, FileViewMode, NothingFileManager};
 pub use notes::NothingNotes;
 
 #[link(name = "user32")]

@@ -1064,13 +1064,24 @@ fn main() {
                     let _ = alt_tab.hit_test_click(x, y);
                     kbd_hook.set_alt_tab_active(alt_tab.open);
                 } else if files_app.open && point_in_rect(x, y, files_app.panel_rect()) {
-                    if let FileManagerAction::OpenExternal(path) = files_app.hit_test_click(x, y) {
-                        if !launch_target(&path) {
-                            notifications.push_toast(
-                                Toast::system("Gagal Membuka Berkas", &path),
-                                fullscreen_game_now,
-                            );
+                    match files_app.hit_test_click(x, y) {
+                        FileManagerAction::OpenExternal(path) => {
+                            if !launch_target(&path) {
+                                notifications.push_toast(
+                                    Toast::system("Gagal Membuka Berkas", &path),
+                                    fullscreen_game_now,
+                                );
+                            }
                         }
+                        FileManagerAction::CopyPath(path) => {
+                            if copy_text_to_clipboard(&path) {
+                                notifications.push_toast(
+                                    Toast::system("Lokasi Path Disalin", &path),
+                                    fullscreen_game_now,
+                                );
+                            }
+                        }
+                        FileManagerAction::None => {}
                     }
                 } else if calc_app.open && point_in_rect(x, y, calc_app.panel_rect()) {
                     let _ = calc_app.hit_test_click(x, y);
@@ -2014,9 +2025,14 @@ fn main() {
                     } else if calc_app.open {
                         calc_app.press_key("=");
                     } else if files_app.open {
-                        if let FileManagerAction::OpenExternal(path) = files_app.activate_selected()
-                        {
-                            let _ = launch_target(&path);
+                        match files_app.activate_selected() {
+                            FileManagerAction::OpenExternal(path) => {
+                                let _ = launch_target(&path);
+                            }
+                            FileManagerAction::CopyPath(path) => {
+                                let _ = copy_text_to_clipboard(&path);
+                            }
+                            FileManagerAction::None => {}
                         }
                     } else if lockscreen.locked {
                         lockscreen.trigger_unlock();
