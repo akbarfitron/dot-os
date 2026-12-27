@@ -100,6 +100,12 @@ impl ControlCenter {
         }
     }
 
+    pub fn set_screen_size(&mut self, screen_w: u32) {
+        let w = PANEL_W.min((screen_w as f32 - 32.0).max(280.0));
+        let x = ((screen_w as f32) - (w + PANEL_RIGHT_MARGIN)).max(PANEL_RIGHT_MARGIN);
+        self.panel_rect = (x, PANEL_Y, w, PANEL_H);
+    }
+
     pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
         self.panel_rect
     }

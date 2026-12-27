@@ -129,6 +129,10 @@ impl NotchPopover {
         s
     }
 
+    pub fn set_screen_size(&mut self, screen_w: u32) {
+        self.screen_w = screen_w;
+    }
+
     pub fn set_font_mode(&mut self, mode: FontMode) {
         self.font_mode = mode;
     }

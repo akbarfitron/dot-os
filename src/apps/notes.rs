@@ -134,6 +134,11 @@ impl NothingNotes {
         !self.anim.is_settled() || self.copied_timer > 0.0 || self.dirty_save
     }
 
+    pub fn set_screen_size(&mut self, screen_w: u32, screen_h: u32) {
+        self.screen_w = screen_w;
+        self.screen_h = screen_h;
+    }
+
     pub fn set_font_mode(&mut self, mode: FontMode) {
         self.font_mode = mode;
     }

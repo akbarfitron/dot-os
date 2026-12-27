@@ -208,6 +208,12 @@ impl NothingFileManager {
         self.anim.step(dt, 280.0, 26.0);
     }
 
+    pub fn set_screen_size(&mut self, w: u32, h: u32) {
+        self.screen_w = w;
+        self.screen_h = h;
+        self.clamp_scroll();
+    }
+
     pub fn set_font_mode(&mut self, mode: FontMode) {
         self.font_mode = mode;
     }

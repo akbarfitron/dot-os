@@ -81,6 +81,10 @@ impl SplitMenuBar {
         }
     }
 
+    pub fn set_screen_size(&mut self, screen_w: u32) {
+        self.screen_w = screen_w;
+    }
+
     /// Computes responsive `(left_w, center_w, right_w)` so the 3 pills NEVER overlap on narrow screens.
     fn pill_widths(&self) -> (f32, f32, f32) {
         let sw = self.screen_w as f32;

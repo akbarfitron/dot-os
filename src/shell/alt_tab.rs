@@ -163,6 +163,11 @@ impl AltTabSwitcher {
         self.anim.step(dt, 320.0, 28.0);
     }
 
+    pub fn set_screen_size(&mut self, screen_w: u32, screen_h: u32) {
+        self.screen_w = screen_w;
+        self.screen_h = screen_h;
+    }
+
     pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
         let w = 980.0_f32.min((self.screen_w as f32 - 48.0).max(520.0));
         let h = 356.0;

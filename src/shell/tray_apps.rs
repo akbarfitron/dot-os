@@ -254,6 +254,10 @@ impl BackgroundTrayPopover {
     }
 
     /// Anchored directly under the Left Pill (`^ TRAY` sits in the Left Pill at top-left).
+    pub fn set_screen_size(&mut self, screen_w: u32) {
+        self.screen_w = screen_w;
+    }
+
     pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
         let w = 468.0_f32.min((self.screen_w as f32 - 32.0).max(360.0));
         let h = 486.0;

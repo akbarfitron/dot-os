@@ -197,6 +197,11 @@ impl CustomizeStudio {
         self.anim.step(dt, 280.0, 26.0);
     }
 
+    pub fn set_screen_size(&mut self, screen_w: u32, screen_h: u32) {
+        self.screen_w = screen_w;
+        self.screen_h = screen_h;
+    }
+
     pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
         let w = 796.0_f32.min((self.screen_w as f32 - 40.0).max(580.0));
         let h = 590.0_f32.min((self.screen_h as f32 - 96.0).max(520.0));

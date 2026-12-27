@@ -807,7 +807,7 @@ fn main() {
         }
     };
     let svgs = load_svg_icons();
-    let (screen_w, screen_h) = screen_dimensions();
+    let (mut screen_w, mut screen_h) = screen_dimensions();
 
     let mut surface = match OverlaySurface::new(
         &gpu,
@@ -2106,11 +2106,33 @@ fn main() {
             }
         }
 
-        // Poll external hardware/HID/ACPI/Bluetooth volume changes every 250ms so Volume OSD
-        // appears even on laptops/headsets that adjust endpoint volume bypassing WH_KEYBOARD_LL.
+        // Poll external hardware/HID/ACPI/Bluetooth volume changes and live display resolution/DPI
+        // changes every 250ms so switching monitors, ratios, or scaling adapts cleanly without restart.
         if now.duration_since(last_audio_poll) >= Duration::from_millis(250) {
             last_audio_poll = now;
             shell_guard.keep_taskbar_hidden();
+            let (cur_w, cur_h) = screen_dimensions();
+            if cur_w != screen_w || cur_h != screen_h {
+                screen_w = cur_w;
+                screen_h = cur_h;
+                surface.set_rect(0, 0, screen_w, screen_h);
+                menubar.set_screen_size(screen_w);
+                dock.set_screen_size(screen_w, screen_h);
+                control_center.set_screen_size(screen_w);
+                clock_popover.set_screen_size(screen_w);
+                notch.set_screen_size(screen_w);
+                start_menu.set_screen_size(screen_w, screen_h);
+                alt_tab.set_screen_size(screen_w, screen_h);
+                customize.set_screen_size(screen_w, screen_h);
+                hidden_apps.set_screen_size(screen_w);
+                tray_apps.set_screen_size(screen_w);
+                volume_osd.set_screen_size(screen_w, screen_h);
+                widgets.set_screen_size(screen_w, screen_h);
+                files_app.set_screen_size(screen_w, screen_h);
+                calc_app.set_screen_size(screen_w, screen_h);
+                notes_app.set_screen_size(screen_w, screen_h);
+                dirty = true;
+            }
             if let Some((pct, muted)) = get_master_volume_and_mute() {
                 if last_audio_state != Some((pct, muted)) {
                     last_audio_state = Some((pct, muted));

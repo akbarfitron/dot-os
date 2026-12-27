@@ -250,6 +250,11 @@ impl NothingCalculator {
         self.result_text = "0".to_string();
     }
 
+    pub fn set_screen_size(&mut self, screen_w: u32, screen_h: u32) {
+        self.screen_w = screen_w;
+        self.screen_h = screen_h;
+    }
+
     pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
         let w = 360.0;
         let h = 568.0;

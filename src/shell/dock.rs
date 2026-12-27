@@ -225,6 +225,11 @@ impl DarkGlassDock {
         changed
     }
 
+    pub fn set_screen_size(&mut self, screen_w: u32, screen_h: u32) {
+        self.screen_w = screen_w;
+        self.screen_h = screen_h;
+    }
+
     /// Updates each dock item's `running` dot state from active window executable names.
     /// Returns `true` if any running indicator changed.
     pub fn update_running_apps(&mut self, running_exes: &[String]) -> bool {

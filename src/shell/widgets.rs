@@ -498,6 +498,15 @@ pub struct DesktopWidgets {
 }
 
 impl DesktopWidgets {
+    pub fn set_screen_size(&mut self, screen_w: u32, screen_h: u32) {
+        self.screen_w = screen_w;
+        self.screen_h = screen_h;
+        for w in &mut self.widgets {
+            clamp_widget_bounds(w, screen_w, screen_h);
+        }
+        self.dirty_flag = true;
+    }
+
     /// Creates the desktop widgets manager backed by `%APPDATA%\NothingDesktopOS\widgets.json`.
     pub fn new(screen_w: u32, screen_h: u32) -> Self {
         Self::new_with_path(screen_w, screen_h, default_widgets_path())

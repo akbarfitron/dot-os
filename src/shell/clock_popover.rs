@@ -61,6 +61,10 @@ impl ClockPopover {
         self.anim.step(dt, 300.0, 28.0);
     }
 
+    pub fn set_screen_size(&mut self, screen_w: u32) {
+        self.screen_w = screen_w;
+    }
+
     pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
         let w = 388.0;
         let x = (self.screen_w as f32 - w - 16.0).max(16.0);

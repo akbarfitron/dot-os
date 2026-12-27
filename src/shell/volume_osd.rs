@@ -45,6 +45,11 @@ impl VolumeOsd {
         }
     }
 
+    pub fn set_screen_size(&mut self, screen_w: u32, screen_h: u32) {
+        self.screen_w = screen_w;
+        self.screen_h = screen_h;
+    }
+
     pub fn trigger(&mut self, volume_pct: u8, muted: bool, device_icon: &'static str, label: &str) {
         self.volume_pct = volume_pct.min(100);
         self.muted = muted;
