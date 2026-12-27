@@ -167,6 +167,10 @@ impl DarkGlassDock {
         // 2) Collect unique open non-pinned apps (up to 6), separating UWP apps cleanly
         let mut wanted_dyn: Vec<(String, &SwitcherWindow)> = Vec::new();
         for w in open_windows {
+            let exe_l = w.exe_name.to_lowercase();
+            if exe_l.contains("rust-explorer") || exe_l.contains("rust explorer") {
+                continue;
+            }
             let key = classify_window_dedup_key(&w.exe_name, &w.title);
             if key.is_empty() || matched_keys.contains(&key) {
                 continue;
@@ -710,6 +714,9 @@ pub fn load_taskbar_pinned_apps_from(dir: &Path) -> Vec<PinnedApp> {
             continue;
         }
         let lower = label.to_lowercase();
+        if lower.contains("rust-explorer") || lower.contains("rust explorer") {
+            continue;
+        }
         let target = if lower.contains("file explorer") || lower == "explorer" || lower.contains("windows explorer") {
             "explorer.exe".to_string()
         } else if lower == "calculator" || lower == "kalkulator" {
@@ -1040,6 +1047,7 @@ mod tests {
             "Adobe Photoshop 2027.lnk",
             "Brave.lnk",
             "File Explorer.lnk",
+            "Rust-explorer.lnk",
             "Steam.lnk",
             "VALORANT.lnk",
             "Calculator.lnk",
@@ -1059,6 +1067,10 @@ mod tests {
         let fe = pins.iter().find(|p| p.label == "File Explorer").unwrap();
         assert_eq!(fe.icon_svg, "files.svg");
         assert_eq!(fe.target, "explorer.exe");
+        assert!(
+            !pins.iter().any(|p| p.label.to_lowercase().contains("rust-explorer")),
+            "Rust-explorer must stay hidden from the dock"
+        );
 
         let calc = pins.iter().find(|p| p.label == "Calculator").unwrap();
         assert_eq!(calc.icon_svg, "calculator.svg");
