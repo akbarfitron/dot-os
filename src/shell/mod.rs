@@ -1,3 +1,5 @@
+pub mod alt_tab;
+pub mod audio;
 pub mod clock_popover;
 pub mod control_center;
 pub mod customize;
@@ -8,7 +10,10 @@ pub mod notch;
 pub mod notifications;
 pub mod spotlight;
 pub mod start_menu;
+pub mod wa_listener;
 
+pub use alt_tab::AltTabSwitcher;
+pub use audio::AudioDevice;
 pub use clock_popover::ClockPopover;
 pub use control_center::{ControlAction, ControlCenter};
 pub use customize::{CustomizeAction, CustomizeStudio};
@@ -19,3 +24,4 @@ pub use notch::{NotchPopover, NotchTab};
 pub use notifications::{NotificationEngine, ReplyDispatch, Toast};
 pub use spotlight::{eval_math_expr, SpotlightOverlay, SpotlightResult};
 pub use start_menu::{StartMenuAction, StartMenuOverlay};
+pub use wa_listener::spawn_wa_notification_watcher;

@@ -4,16 +4,21 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, RECT, WIN32_ERROR,
+    BOOL, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, RECT, WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ,
     REG_VALUE_TYPE,
 };
+use windows::Win32::UI::Shell::{
+    SHAppBarMessage, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetSystemMetrics, ShowWindow, SystemParametersInfoW, SM_CXSCREEN, SM_CYSCREEN,
-    SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA, SW_HIDE, SW_SHOW,
+    EnumWindows, FindWindowW, GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible, IsZoomed,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, SM_CXSCREEN, SM_CYSCREEN,
+    SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOW, WS_EX_TOOLWINDOW,
 };
 
 const PATH_EXPLORER_ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
@@ -525,11 +530,41 @@ pub fn restore_all_defaults(backup_path: &Path) -> Vec<TweakResult> {
     ]
 }
 
-/// Win32 Taskbar & `explorer.exe` safety guard. Automatically restores the
-/// taskbar and original desktop work area on drop if modified by this guard.
+struct RefitParams {
+    work_area: RECT,
+    skip_hwnd: isize,
+}
+
+unsafe extern "system" fn refit_maximized_window_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let params = &*(lparam.0 as *const RefitParams);
+    if hwnd.0 as isize == params.skip_hwnd || !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+        return BOOL(1);
+    }
+    if IsZoomed(hwnd).as_bool() {
+        let r = params.work_area;
+        let _ = SetWindowPos(
+            hwnd,
+            HWND::default(),
+            r.left,
+            r.top,
+            (r.right - r.left).max(400),
+            (r.bottom - r.top).max(300),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+    BOOL(1)
+}
+
+/// Win32 Taskbar, `ABE_TOP` AppBar & `explorer.exe` safety guard. Automatically restores the
+/// taskbar, unregisters AppBar, and restores original desktop work area on drop.
 pub struct ShellGuard {
     taskbar_hidden: bool,
     orig_work_area: Option<RECT>,
+    appbar_hwnd: isize,
 }
 
 impl Default for ShellGuard {
@@ -543,12 +578,14 @@ impl ShellGuard {
         Self {
             taskbar_hidden: false,
             orig_work_area: None,
+            appbar_hwnd: 0,
         }
     }
 
-    /// Hides the native Windows taskbar (primary + secondary) and reserves `top_margin_px`
-    /// at the top of the primary monitor so maximized apps never overlap the Nothing Menu Bar.
-    pub fn engage_desktop_shell(&mut self, top_margin_px: i32) {
+    /// Hides the native Windows taskbar (primary + secondary), registers a genuine Windows
+    /// `ABE_TOP` AppBar for `top_margin_px`, sets full-bottom desktop work area, and refits
+    /// any currently maximized windows so `_ [ ] ×` stays visible and the bottom fills 100%.
+    pub fn engage_desktop_shell(&mut self, top_margin_px: i32, overlay_hwnd: HWND) {
         self.hide_windows_taskbar();
         unsafe {
             let mut orig = RECT::default();
@@ -563,21 +600,59 @@ impl ShellGuard {
                 if self.orig_work_area.is_none() {
                     self.orig_work_area = Some(orig);
                 }
-                let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
-                let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
-                let mut new_wa = RECT {
-                    left: 0,
-                    top: top_margin_px.max(0),
-                    right: sw,
-                    bottom: sh,
-                };
-                let _ = SystemParametersInfoW(
-                    SPI_SETWORKAREA,
-                    0,
-                    Some(&mut new_wa as *mut RECT as *mut std::ffi::c_void),
-                    SPIF_SENDCHANGE,
-                );
             }
+
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+            let top = top_margin_px.max(24);
+
+            // Register ABE_TOP AppBar so newly maximized apps natively stay below `top` px.
+            if !overlay_hwnd.0.is_null() {
+                let mut abd = APPBARDATA {
+                    cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                    hWnd: overlay_hwnd,
+                    uEdge: ABE_TOP,
+                    rc: RECT {
+                        left: 0,
+                        top: 0,
+                        right: sw,
+                        bottom: top,
+                    },
+                    ..Default::default()
+                };
+                if self.appbar_hwnd == 0 {
+                    let _ = SHAppBarMessage(ABM_NEW, &mut abd);
+                    self.appbar_hwnd = overlay_hwnd.0 as isize;
+                }
+                let _ = SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+                abd.rc.top = 0;
+                abd.rc.bottom = top;
+                let _ = SHAppBarMessage(ABM_SETPOS, &mut abd);
+            }
+
+            let mut new_wa = RECT {
+                left: 0,
+                top,
+                right: sw,
+                bottom: sh,
+            };
+            let _ = SystemParametersInfoW(
+                SPI_SETWORKAREA,
+                0,
+                Some(&mut new_wa as *mut RECT as *mut std::ffi::c_void),
+                SPIF_SENDCHANGE,
+            );
+
+            // Refit already-maximized windows immediately so titlebar buttons aren't covered
+            // and bottom stretches cleanly to `sh`.
+            let params = RefitParams {
+                work_area: new_wa,
+                skip_hwnd: overlay_hwnd.0 as isize,
+            };
+            let _ = EnumWindows(
+                Some(refit_maximized_window_cb),
+                LPARAM(&params as *const RefitParams as isize),
+            );
         }
     }
 
@@ -596,6 +671,17 @@ impl ShellGuard {
     }
 
     pub fn restore_windows_taskbar(&mut self) {
+        if self.appbar_hwnd != 0 {
+            unsafe {
+                let mut abd = APPBARDATA {
+                    cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                    hWnd: HWND(self.appbar_hwnd as *mut std::ffi::c_void),
+                    ..Default::default()
+                };
+                let _ = SHAppBarMessage(ABM_REMOVE, &mut abd);
+            }
+            self.appbar_hwnd = 0;
+        }
         for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
             let class_w = to_wide(cls);
             if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
@@ -613,6 +699,14 @@ impl ShellGuard {
                     0,
                     Some(&mut orig as *mut RECT as *mut std::ffi::c_void),
                     SPIF_SENDCHANGE,
+                );
+                let params = RefitParams {
+                    work_area: orig,
+                    skip_hwnd: 0,
+                };
+                let _ = EnumWindows(
+                    Some(refit_maximized_window_cb),
+                    LPARAM(&params as *const RefitParams as isize),
                 );
             }
         }
@@ -638,7 +732,7 @@ impl ShellGuard {
 
 impl Drop for ShellGuard {
     fn drop(&mut self) {
-        if self.taskbar_hidden || self.orig_work_area.is_some() {
+        if self.taskbar_hidden || self.orig_work_area.is_some() || self.appbar_hwnd != 0 {
             self.restore_windows_taskbar();
         }
     }

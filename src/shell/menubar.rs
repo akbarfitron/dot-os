@@ -10,7 +10,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use crate::config::{COLOR_NOTHING_RED, COLOR_SURFACE};
-use crate::gpu::{hex_color, FontPalette, FONT_MONO, FONT_NDOT};
+use crate::gpu::{hex_color, FontPalette, SvgIconCache, FONT_MONO, FONT_NDOT};
 
 const PILL_Y: f32 = 10.0;
 const PILL_H: f32 = 32.0;
@@ -39,6 +39,7 @@ pub enum MenuBarAction {
 pub struct MenuBarState {
     pub time_text: String,
     pub now_playing: Option<String>,
+    pub audio_icon: &'static str,
     pub unread_notifs: usize,
     pub game_mode: bool,
 }
@@ -48,6 +49,7 @@ impl Default for MenuBarState {
         Self {
             time_text: "12:00".to_string(),
             now_playing: None,
+            audio_icon: "headphones",
             unread_notifs: 0,
             game_mode: false,
         }
@@ -107,7 +109,13 @@ impl SplitMenuBar {
         MenuBarAction::None
     }
 
-    pub fn render(&self, dc: &ID2D1DeviceContext5, fonts: &FontPalette, state: &MenuBarState) {
+    pub fn render(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        fonts: &FontPalette,
+        svgs: &SvgIconCache,
+        state: &MenuBarState,
+    ) {
         let pill_fill_color = hex_color(0x0D0D10, 0xD0 as f32 / 255.0);
         let pill_stroke_color = hex_color(0xFFFFFF, 0x20 as f32 / 255.0);
         let red_color = hex_color(COLOR_NOTHING_RED, 1.0);
@@ -215,12 +223,21 @@ impl SplitMenuBar {
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("NOTHING DESKTOP · READY");
+            let icon_drawn = svgs.draw_icon(
+                dc,
+                state.audio_icon,
+                cx + 28.0,
+                cy + (ch - 15.0) * 0.5,
+                15.0,
+                "#FFFFFF",
+            );
+            let text_left = if icon_drawn { cx + 48.0 } else { cx + 26.0 };
             draw_text(
                 dc,
                 center_label,
                 &mono_center,
                 &white_brush,
-                cx + 26.0,
+                text_left,
                 cy,
                 cx + cw - 12.0,
                 cy + ch,

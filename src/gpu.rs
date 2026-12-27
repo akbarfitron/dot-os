@@ -570,6 +570,22 @@ impl OverlaySurface {
         })
     }
 
+    /// Re-asserts `HWND_TOPMOST` without activating or stealing focus (keeps Gaming WA toasts
+    /// above Borderless / Windowed Fullscreen games like Valorant).
+    pub fn ensure_topmost(&self) {
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
     pub fn set_click_through(&mut self, click_through: bool) {
         unsafe {
             let cur = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);

@@ -28,9 +28,10 @@ use nothing_os::optimizer::{
     apply_tweak, default_backup_path, restore_all_defaults, ShellGuard, TweakId,
 };
 use nothing_os::shell::{
-    ClockPopover, ControlAction, ControlCenter, CustomizeAction, CustomizeStudio, DarkGlassDock,
-    DockAction, LockscreenOverlay, MenuBarAction, MenuBarState, NotchPopover, NotificationEngine,
-    SplitMenuBar, SpotlightOverlay, StartMenuAction, StartMenuOverlay, Toast,
+    spawn_wa_notification_watcher, AltTabSwitcher, ClockPopover, ControlAction, ControlCenter,
+    CustomizeAction, CustomizeStudio, DarkGlassDock, DockAction, LockscreenOverlay, MenuBarAction,
+    MenuBarState, NotchPopover, NotificationEngine, SplitMenuBar, SpotlightOverlay,
+    StartMenuAction, StartMenuOverlay, Toast,
 };
 
 struct SingleInstanceGuard(HANDLE);
@@ -292,9 +293,6 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
         }
     };
 
-    let mut shell_guard = ShellGuard::new();
-    shell_guard.engage_desktop_shell(52);
-
     let menubar = SplitMenuBar::new(screen_w);
     let mut dock = DarkGlassDock::new_headless(screen_w, screen_h, cfg);
     let control_center = ControlCenter::new(screen_w, cfg);
@@ -302,14 +300,17 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
     let clock_popover = ClockPopover::new(screen_w);
     let start_menu = StartMenuOverlay::new(screen_w, screen_h);
     let customize = CustomizeStudio::new(screen_w, screen_h, cfg);
+    let alt_tab = AltTabSwitcher::new(screen_w, screen_h);
     let notifications = NotificationEngine::new(cfg.game_mode_whitelist.clone());
     let spotlight = SpotlightOverlay::new(cfg);
     let lockscreen = LockscreenOverlay::new(cfg.lockscreen_clock);
     let (time_hm, date_line) = local_clock_strings();
 
+    let (audio_icon, audio_label) = notch.active_audio_summary();
     let bar_state = MenuBarState {
         time_text: time_hm.clone(),
-        now_playing: None,
+        now_playing: Some(audio_label),
+        audio_icon,
         unread_notifs: 0,
         game_mode: false,
     };
@@ -318,13 +319,14 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
         dock.step_animation(1.0 / 60.0, None, false);
         match surface.begin_draw() {
             Ok(dc) => {
-                menubar.render(dc, &gpu.fonts, &bar_state);
+                menubar.render(dc, &gpu.fonts, &svgs, &bar_state);
                 dock.render(dc, &gpu.fonts, &svgs);
-                notch.render(dc, &gpu.fonts);
+                notch.render(dc, &gpu.fonts, &svgs);
                 clock_popover.render(dc, &gpu.fonts, &time_hm, &date_line);
                 control_center.render(dc, &gpu.fonts, &svgs);
                 start_menu.render(dc, &gpu.fonts, &svgs);
                 customize.render(dc, &gpu.fonts);
+                alt_tab.render(dc, &gpu.fonts, &svgs);
                 notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs);
                 spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
                 lockscreen.render(dc, &gpu.fonts, &svgs, screen_w, screen_h, &time_hm, &date_line);
@@ -391,7 +393,7 @@ fn main() {
     };
 
     let mut shell_guard = ShellGuard::new();
-    shell_guard.engage_desktop_shell(52);
+    shell_guard.engage_desktop_shell(52, surface.hwnd());
 
     let menubar = SplitMenuBar::new(screen_w);
     let mut dock = DarkGlassDock::new_headless(screen_w, screen_h, &cfg);
@@ -400,6 +402,7 @@ fn main() {
     let mut clock_popover = ClockPopover::new(screen_w);
     let mut start_menu = StartMenuOverlay::new(screen_w, screen_h);
     let mut customize = CustomizeStudio::new(screen_w, screen_h, &cfg);
+    let mut alt_tab = AltTabSwitcher::new(screen_w, screen_h);
     let mut notifications = NotificationEngine::new(cfg.game_mode_whitelist.clone());
     let mut spotlight = SpotlightOverlay::new(&cfg);
     let mut lockscreen = LockscreenOverlay::new(cfg.lockscreen_clock);
@@ -408,8 +411,10 @@ fn main() {
         notifications.push_toast(Toast::whatsapp("Akbar", "Push mid now!"), false);
     }
 
+    let wa_rx = spawn_wa_notification_watcher();
     let (kbd_hook, kbd_rx) = KeyboardHookHandle::spawn();
     let mut last_tick = Instant::now();
+    let mut last_topmost_assert = Instant::now();
     let mut running = true;
     let mut dirty = true;
     let mut was_animating = false;
@@ -434,6 +439,8 @@ fn main() {
 
                 if lockscreen.locked {
                     lockscreen.trigger_unlock();
+                } else if alt_tab.open {
+                    let _ = alt_tab.hit_test_click(x, y);
                 } else if spotlight.open {
                     if point_in_rect(x, y, spotlight.modal_rect(screen_w, screen_h)) {
                         if let Some(app) =
@@ -665,6 +672,21 @@ fn main() {
                         Toast::whatsapp("Akbar (Tes WA)", "Push mid sekarang! Tekan Alt+R untuk balas."),
                         false,
                     );
+                    surface.ensure_topmost();
+                }
+                HotkeyEvent::AltTabNext => {
+                    alt_tab.open_and_step(false);
+                    surface.ensure_topmost();
+                }
+                HotkeyEvent::AltTabPrev => {
+                    alt_tab.open_and_step(true);
+                    surface.ensure_topmost();
+                }
+                HotkeyEvent::AltTabCommit => {
+                    alt_tab.commit();
+                }
+                HotkeyEvent::AltTabCloseSelected => {
+                    alt_tab.close_selected_window();
                 }
                 HotkeyEvent::GamingReplyToggle => {
                     if notifications.reply_open {
@@ -793,6 +815,8 @@ fn main() {
                         notifications.close_drawer();
                     } else if spotlight.open {
                         spotlight.close();
+                    } else if alt_tab.open {
+                        alt_tab.close();
                     } else if customize.open {
                         customize.close();
                     } else if start_menu.open {
@@ -813,6 +837,13 @@ fn main() {
             break;
         }
 
+        // 2b. Drain live background WhatsApp notifications
+        while let Ok(wa_msg) = wa_rx.try_recv() {
+            notifications.push_toast(Toast::whatsapp(&wa_msg.sender, &wa_msg.body), false);
+            surface.ensure_topmost();
+            dirty = true;
+        }
+
         // 3. Step animations & update click-through + text-capture state
         let now = Instant::now();
         let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.001, 0.05);
@@ -821,12 +852,21 @@ fn main() {
         let cursor = cursor_pos();
         let fullscreen_game = is_fullscreen_game_active();
 
+        // Keep Gaming WA toast & Alt+Tab reliably above Borderless / Windowed Fullscreen games.
+        if (!notifications.active_toasts.is_empty() || alt_tab.open)
+            && now.duration_since(last_topmost_assert) >= Duration::from_millis(500)
+        {
+            surface.ensure_topmost();
+            last_topmost_assert = now;
+        }
+
         dock.step_animation(dt, cursor, fullscreen_game);
         control_center.step(dt);
         notch.step(dt);
         clock_popover.step(dt);
         start_menu.step(dt);
         customize.step(dt);
+        alt_tab.step(dt);
         notifications.step(dt);
         spotlight.step(dt);
         lockscreen.step(dt);
@@ -864,6 +904,7 @@ fn main() {
             .unwrap_or(false);
 
         let interactive = lockscreen.locked
+            || alt_tab.open
             || spotlight.open
             || start_menu.open
             || customize.open
@@ -884,6 +925,7 @@ fn main() {
             || !clock_popover.anim.is_settled()
             || !start_menu.anim.is_settled()
             || !customize.anim.is_settled()
+            || !alt_tab.anim.is_settled()
             || notch.timer_running
             || !spotlight.anim.is_settled()
             || !lockscreen.opacity.is_settled()
@@ -915,24 +957,27 @@ fn main() {
 
         // 4. Render frame only when dirty (skip redundant idle/fullscreen Presents)
         if dirty {
+            let (audio_icon, audio_label) = notch.active_audio_summary();
             let bar_state = MenuBarState {
                 time_text: time_hm.clone(),
-                now_playing: None,
+                now_playing: Some(audio_label),
+                audio_icon,
                 unread_notifs: notifications.active_toasts.len() + notifications.held_count,
                 game_mode: control_center.game_mode || fullscreen_game,
             };
 
             if let Ok(dc) = surface.begin_draw() {
                 if !fullscreen_game {
-                    menubar.render(dc, &gpu.fonts, &bar_state);
+                    menubar.render(dc, &gpu.fonts, &svgs, &bar_state);
                     notifications.render_drawer(dc, &gpu.fonts, &svgs, screen_w);
-                    notch.render(dc, &gpu.fonts);
+                    notch.render(dc, &gpu.fonts, &svgs);
                     clock_popover.render(dc, &gpu.fonts, &time_hm, &date_line);
                 }
                 dock.render(dc, &gpu.fonts, &svgs);
                 control_center.render(dc, &gpu.fonts, &svgs);
                 start_menu.render(dc, &gpu.fonts, &svgs);
                 customize.render(dc, &gpu.fonts);
+                alt_tab.render(dc, &gpu.fonts, &svgs);
                 notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs);
                 spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
                 lockscreen.render(
