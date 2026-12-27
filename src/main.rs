@@ -395,7 +395,7 @@ fn main() {
     let mut shell_guard = ShellGuard::new();
     shell_guard.engage_desktop_shell(52, surface.hwnd());
 
-    let menubar = SplitMenuBar::new(screen_w);
+    let mut menubar = SplitMenuBar::new(screen_w);
     let mut dock = DarkGlassDock::new_headless(screen_w, screen_h, &cfg);
     let mut control_center = ControlCenter::new(screen_w, &cfg);
     let mut notch = NotchPopover::new(screen_w);
@@ -860,6 +860,11 @@ fn main() {
             last_topmost_assert = now;
         }
 
+        let top_popover_open = notch.open
+            || clock_popover.open
+            || control_center.open
+            || notifications.drawer_open;
+        menubar.step_hover(dt, cursor, top_popover_open, fullscreen_game);
         dock.step_animation(dt, cursor, fullscreen_game);
         control_center.step(dt);
         notch.step(dt);
@@ -874,6 +879,7 @@ fn main() {
         let cursor_over_ui = cursor
             .map(|(cx, cy)| {
                 let over_menubar = !fullscreen_game
+                    && menubar.is_visible()
                     && (point_in_rect(cx, cy, menubar.left_pill_rect())
                         || point_in_rect(cx, cy, menubar.center_pill_rect())
                         || point_in_rect(cx, cy, menubar.right_pill_rect()));
@@ -916,10 +922,12 @@ fn main() {
             || cursor_over_ui;
         surface.set_click_through(!interactive);
         kbd_hook.set_text_capture(notifications.reply_open || spotlight.open || lockscreen.locked);
+        kbd_hook.set_game_passthrough(fullscreen_game);
 
         let dock_animating = !dock.visibility.is_settled()
             || dock.items.iter().any(|i| !i.scale.is_settled());
         let is_animating = dock_animating
+            || !menubar.visibility.is_settled()
             || !control_center.anim.is_settled()
             || !notch.anim.is_settled()
             || !clock_popover.anim.is_settled()

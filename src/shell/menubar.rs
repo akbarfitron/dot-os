@@ -11,6 +11,7 @@ use windows::Win32::Graphics::DirectWrite::{
 
 use crate::config::{COLOR_NOTHING_RED, COLOR_SURFACE};
 use crate::gpu::{hex_color, FontPalette, SvgIconCache, FONT_MONO, FONT_NDOT};
+use crate::motion::Spring1D;
 
 const PILL_Y: f32 = 10.0;
 const PILL_H: f32 = 32.0;
@@ -56,10 +57,11 @@ impl Default for MenuBarState {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct SplitMenuBar {
     pub screen_w: u32,
     pub bar_h: u32,
+    pub visibility: Spring1D,
 }
 
 impl SplitMenuBar {
@@ -67,7 +69,38 @@ impl SplitMenuBar {
         Self {
             screen_w,
             bar_h: 52,
+            visibility: Spring1D::new(0.0),
         }
+    }
+
+    /// Auto-hides the top Menu Bar completely until the mouse hovers the top edge (`y <= 6px`),
+    /// staying visible while cursor remains in the top zone (`y <= 56px`) or a popover is open.
+    pub fn step_hover(
+        &mut self,
+        dt: f32,
+        cursor: Option<(f32, f32)>,
+        force_visible: bool,
+        fullscreen_game: bool,
+    ) {
+        let was_visible = self.visibility.target > 0.5;
+        let near_top = cursor
+            .map(|(_, cy)| if was_visible { cy <= 56.0 } else { cy <= 6.0 })
+            .unwrap_or(false);
+        let target = if !fullscreen_game && (force_visible || near_top) {
+            1.0
+        } else {
+            0.0
+        };
+        self.visibility.set_target(target);
+        self.visibility.step(dt, 260.0, 26.0);
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.visibility.value > 0.04
+    }
+
+    fn y_offset(&self) -> f32 {
+        -(1.0 - self.visibility.value.clamp(0.0, 1.0)) * 54.0
     }
 
     pub fn left_pill_rect(&self) -> (f32, f32, f32, f32) {
@@ -116,13 +149,18 @@ impl SplitMenuBar {
         svgs: &SvgIconCache,
         state: &MenuBarState,
     ) {
-        let pill_fill_color = hex_color(0x0D0D10, 0xD0 as f32 / 255.0);
-        let pill_stroke_color = hex_color(0xFFFFFF, 0x20 as f32 / 255.0);
-        let red_color = hex_color(COLOR_NOTHING_RED, 1.0);
-        let white_color = hex_color(0xFFFFFF, 1.0);
-        let muted_color = hex_color(0xFFFFFF, 0.72);
-        let subtle_bg = hex_color(COLOR_SURFACE, 0.9);
-        let black_color = hex_color(0x000000, 1.0);
+        let vis = self.visibility.value.clamp(0.0, 1.0);
+        if vis <= 0.02 {
+            return;
+        }
+        let dy = self.y_offset();
+        let pill_fill_color = hex_color(0x0D0D10, (0xD0 as f32 / 255.0) * vis);
+        let pill_stroke_color = hex_color(0xFFFFFF, (0x20 as f32 / 255.0) * vis);
+        let red_color = hex_color(COLOR_NOTHING_RED, vis);
+        let white_color = hex_color(0xFFFFFF, vis);
+        let muted_color = hex_color(0xFFFFFF, 0.72 * vis);
+        let subtle_bg = hex_color(COLOR_SURFACE, 0.9 * vis);
+        let black_color = hex_color(0x000000, vis);
 
         unsafe {
             let Ok(pill_brush) = dc.CreateSolidColorBrush(&pill_fill_color, None) else {
@@ -165,7 +203,8 @@ impl SplitMenuBar {
             };
 
             // 1. Left Pill: red dot + NOTHING (R) + BERANDA · WIDGET · APPS
-            let (lx, ly, lw, lh) = self.left_pill_rect();
+            let (lx, ly_raw, lw, lh) = self.left_pill_rect();
+            let ly = ly_raw + dy;
             draw_pill(dc, lx, ly, lw, lh, PILL_RADIUS, &pill_brush, &stroke_brush);
             dc.FillEllipse(
                 &D2D1_ELLIPSE {
@@ -200,7 +239,8 @@ impl SplitMenuBar {
             );
 
             // 2. Center Pill: red live dot + now_playing or NOTHING DESKTOP · READY
-            let (cx, cy, cw, ch) = self.center_pill_rect();
+            let (cx, cy_raw, cw, ch) = self.center_pill_rect();
+            let cy = cy_raw + dy;
             let center_stroke = if state.game_mode {
                 &red_brush
             } else {
@@ -244,7 +284,8 @@ impl SplitMenuBar {
             );
 
             // 3. Right Pill: unread notif badge + WIFI · VOL + white inverted clock pill
-            let (rx, ry, rw, rh) = self.right_pill_rect();
+            let (rx, ry_raw, rw, rh) = self.right_pill_rect();
+            let ry = ry_raw + dy;
             draw_pill(dc, rx, ry, rw, rh, PILL_RADIUS, &pill_brush, &stroke_brush);
 
             // Unread notifications badge

@@ -21,7 +21,6 @@ const DOCK_CORNER_RADIUS: f32 = 28.0;
 const DOCK_BOTTOM_MARGIN: f32 = 12.0;
 const HANDLE_HIDE_THRESHOLD: f32 = 6.0;
 const HANDLE_W: f32 = 140.0;
-const HANDLE_H: f32 = 3.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DockAction {
@@ -65,7 +64,7 @@ impl DarkGlassDock {
             screen_w,
             screen_h,
             items,
-            visibility: Spring1D::new(1.0),
+            visibility: Spring1D::new(0.0),
             hovered_idx: None,
             dock_opacity: cfg.dock_opacity.clamp(0.15, 1.0),
             icon_variant: cfg.icon_variant,
@@ -94,16 +93,23 @@ impl DarkGlassDock {
     }
 
     pub fn step_animation(&mut self, dt: f32, cursor: Option<(f32, f32)>, fullscreen_game: bool) {
-        let near_bottom = cursor
-            .map(|(_, cy)| cy >= (self.screen_h as f32 - 6.0))
+        let was_visible = self.visibility.target > 0.5;
+        let reveal_zone = cursor
+            .map(|(_, cy)| {
+                if was_visible {
+                    cy >= (self.screen_h as f32 - 98.0)
+                } else {
+                    cy >= (self.screen_h as f32 - 6.0)
+                }
+            })
             .unwrap_or(false);
-        let vis_target = if fullscreen_game && !near_bottom {
-            0.0
-        } else {
+        let vis_target = if !fullscreen_game && reveal_zone {
             1.0
+        } else {
+            0.0
         };
         self.visibility.set_target(vis_target);
-        self.visibility.step(dt, 240.0, 26.0);
+        self.visibility.step(dt, 260.0, 26.0);
 
         if self.visible_height() <= HANDLE_HIDE_THRESHOLD || self.items.is_empty() {
             self.hovered_idx = None;
@@ -198,22 +204,8 @@ impl DarkGlassDock {
                 return;
             };
 
-            // Auto-hidden 3px gaming handle mode.
+            // Completely hidden until mouse hovers bottom edge (true 100% fullscreen for apps).
             if self.visible_height() <= HANDLE_HIDE_THRESHOLD {
-                let hx = ((self.screen_w as f32) - HANDLE_W) * 0.5;
-                let hy = (self.screen_h as f32) - HANDLE_H - 1.0;
-                let handle_rr = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: hx,
-                        top: hy,
-                        right: hx + HANDLE_W,
-                        bottom: hy + HANDLE_H,
-                    },
-                    radiusX: 1.5,
-                    radiusY: 1.5,
-                };
-                dc.FillRoundedRectangle(&handle_rr, &glass_brush);
-                dc.DrawRoundedRectangle(&handle_rr, &rim_brush, 1.0, None);
                 return;
             }
 
@@ -367,37 +359,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dock_auto_hides_to_3px_in_fullscreen_game() {
+    fn dock_auto_hides_until_bottom_hover_and_stays_hidden_in_game() {
         let cfg = AppConfig::default();
         let mut dock = DarkGlassDock::new_headless(1920, 1080, &cfg);
-        assert!((dock.visible_height() - 76.0).abs() < 1e-3);
+        // Starts hidden so apps have true 100% fullscreen.
+        assert!(dock.visible_height() <= 3.1);
 
-        // Fullscreen game active with cursor away from bottom edge -> collapses to 3px handle.
+        // Moving cursor into bottom 6px edge on desktop reveals dock smoothly.
         for _ in 0..180 {
-            dock.step_animation(1.0 / 60.0, Some((960.0, 540.0)), true);
+            dock.step_animation(1.0 / 60.0, Some((960.0, 1078.0)), false);
+        }
+        assert!(
+            dock.visible_height() > 75.0,
+            "expected dock to reveal on bottom hover, got {}",
+            dock.visible_height()
+        );
+
+        // Moving cursor away hides dock again cleanly.
+        for _ in 0..180 {
+            dock.step_animation(1.0 / 60.0, Some((960.0, 540.0)), false);
         }
         assert!(
             dock.visible_height() <= 3.1,
-            "expected ~3px handle, got {}",
+            "expected dock to auto-hide, got {}",
             dock.visible_height()
         );
         assert_eq!(dock.hit_test(960.0, 1040.0), DockAction::None);
 
-        // Moving cursor into bottom 6px edge reveals dock again.
+        // In fullscreen game, stays hidden even near bottom edge.
         for _ in 0..180 {
             dock.step_animation(1.0 / 60.0, Some((960.0, 1078.0)), true);
         }
-        assert!(
-            dock.visible_height() > 75.0,
-            "expected dock to reveal, got {}",
-            dock.visible_height()
-        );
+        assert!(dock.visible_height() <= 3.1);
     }
 
     #[test]
     fn dock_hover_magnifies_center_icon_and_hit_tests() {
         let cfg = AppConfig::default();
         let mut dock = DarkGlassDock::new_headless(1920, 1080, &cfg);
+        // First reveal the dock by hovering bottom edge.
+        for _ in 0..120 {
+            dock.step_animation(1.0 / 60.0, Some((960.0, 1078.0)), false);
+        }
         let center_idx = dock.items.len() / 2;
 
         // Place cursor directly over the center icon.

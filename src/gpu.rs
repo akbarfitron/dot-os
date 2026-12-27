@@ -121,6 +121,32 @@ pub fn tint_svg_markup(svg: &str, hex_rgb: &str) -> String {
     ] {
         out = out.replace(pat, &fill_sq);
     }
+    // Normalize `<svg ...>` width/height when `viewBox` is present so Iconify SVGs
+    // (e.g. `viewBox="0 0 24 24" width="192" height="192"`) never render 8x oversized in D2D!
+    if out.contains("viewBox=\"") {
+        if let Some(svg_start) = out.find("<svg") {
+            if let Some(tag_end_rel) = out[svg_start..].find('>') {
+                let tag_end = svg_start + tag_end_rel;
+                let mut open_tag = out[svg_start..=tag_end].to_string();
+                let vp = detect_svg_viewport(&open_tag);
+                let vp_str = if (vp - vp.round()).abs() < 1e-3 {
+                    format!("{}", vp.round() as u32)
+                } else {
+                    format!("{vp}")
+                };
+                for attr in ["width=\"", "height=\""] {
+                    if let Some(a_idx) = open_tag.find(attr) {
+                        let val_start = a_idx + attr.len();
+                        if let Some(val_end_rel) = open_tag[val_start..].find('"') {
+                            open_tag.replace_range(val_start..val_start + val_end_rel, &vp_str);
+                        }
+                    }
+                }
+                out.replace_range(svg_start..=tag_end, &open_tag);
+            }
+        }
+    }
+
     // Fill-based Simple Icons SVGs often omit explicit `fill` on `<svg>` / `<path>`
     let is_stroke_only = out.contains("fill=\"none\"") || out.contains("fill='none'");
     if !is_stroke_only && !out.contains(&fill_dq) && !out.contains(&fill_sq) {
@@ -738,6 +764,13 @@ mod tests {
         assert!(tinted.contains(r#"fill="none""#));
         assert!(!tinted.contains("#000"));
         assert!(!tinted.contains("black"));
+
+        // Verify Iconify SVG with viewBox 24x24 & width="192" normalizes to 24x24 (no 8x overflow)
+        let iconify = r#"<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" d="M0 0"/></svg>"#;
+        let norm = tint_svg_markup(iconify, "#FFFFFF");
+        assert!(norm.contains(r#"width="24""#));
+        assert!(norm.contains(r#"height="24""#));
+        assert!(norm.contains(r##"stroke="#FFFFFF""##));
     }
 
     #[test]

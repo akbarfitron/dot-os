@@ -11,9 +11,7 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ,
     REG_VALUE_TYPE,
 };
-use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
-};
+use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_REMOVE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible, IsZoomed,
     SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, SM_CXSCREEN, SM_CYSCREEN,
@@ -582,10 +580,10 @@ impl ShellGuard {
         }
     }
 
-    /// Hides the native Windows taskbar (primary + secondary), registers a genuine Windows
-    /// `ABE_TOP` AppBar for `top_margin_px`, sets full-bottom desktop work area, and refits
-    /// any currently maximized windows so `_ [ ] ×` stays visible and the bottom fills 100%.
-    pub fn engage_desktop_shell(&mut self, top_margin_px: i32, overlay_hwnd: HWND) {
+    /// Hides the native Windows taskbar (primary + secondary), sets desktop work area to
+    /// TRUE 100% fullscreen `(0, 0, sw, sh)`, and refits currently maximized windows so apps
+    /// fill the entire screen from top to bottom while top/bottom bars auto-hide on hover.
+    pub fn engage_desktop_shell(&mut self, _top_margin_px: i32, overlay_hwnd: HWND) {
         self.hide_windows_taskbar();
         unsafe {
             let mut orig = RECT::default();
@@ -604,35 +602,10 @@ impl ShellGuard {
 
             let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
             let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
-            let top = top_margin_px.max(24);
-
-            // Register ABE_TOP AppBar so newly maximized apps natively stay below `top` px.
-            if !overlay_hwnd.0.is_null() {
-                let mut abd = APPBARDATA {
-                    cbSize: std::mem::size_of::<APPBARDATA>() as u32,
-                    hWnd: overlay_hwnd,
-                    uEdge: ABE_TOP,
-                    rc: RECT {
-                        left: 0,
-                        top: 0,
-                        right: sw,
-                        bottom: top,
-                    },
-                    ..Default::default()
-                };
-                if self.appbar_hwnd == 0 {
-                    let _ = SHAppBarMessage(ABM_NEW, &mut abd);
-                    self.appbar_hwnd = overlay_hwnd.0 as isize;
-                }
-                let _ = SHAppBarMessage(ABM_QUERYPOS, &mut abd);
-                abd.rc.top = 0;
-                abd.rc.bottom = top;
-                let _ = SHAppBarMessage(ABM_SETPOS, &mut abd);
-            }
 
             let mut new_wa = RECT {
                 left: 0,
-                top,
+                top: 0,
                 right: sw,
                 bottom: sh,
             };
@@ -643,8 +616,6 @@ impl ShellGuard {
                 SPIF_SENDCHANGE,
             );
 
-            // Refit already-maximized windows immediately so titlebar buttons aren't covered
-            // and bottom stretches cleanly to `sh`.
             let params = RefitParams {
                 work_area: new_wa,
                 skip_hwnd: overlay_hwnd.0 as isize,
