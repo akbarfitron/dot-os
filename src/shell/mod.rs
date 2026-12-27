@@ -1,13 +1,21 @@
+pub mod clock_popover;
 pub mod control_center;
+pub mod customize;
 pub mod dock;
 pub mod lockscreen;
 pub mod menubar;
+pub mod notch;
 pub mod notifications;
 pub mod spotlight;
+pub mod start_menu;
 
+pub use clock_popover::ClockPopover;
 pub use control_center::{ControlAction, ControlCenter};
+pub use customize::{CustomizeAction, CustomizeStudio};
 pub use dock::{DarkGlassDock, DockAction, DockItemState};
 pub use lockscreen::LockscreenOverlay;
 pub use menubar::{MenuBarAction, MenuBarState, SplitMenuBar};
+pub use notch::{NotchPopover, NotchTab};
 pub use notifications::{NotificationEngine, ReplyDispatch, Toast};
 pub use spotlight::{eval_math_expr, SpotlightOverlay, SpotlightResult};
+pub use start_menu::{StartMenuAction, StartMenuOverlay};

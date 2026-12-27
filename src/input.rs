@@ -10,8 +10,8 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_MENU, VK_OEM_2, VK_OEM_COMMA,
-    VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RETURN, VK_SHIFT, VK_SPACE, VK_UP,
+    GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_MENU, VK_OEM_2,
+    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RETURN, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
@@ -23,6 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub enum HotkeyEvent {
     OpenSpotlight,
     OpenAppLibrary,
+    OpenCustomize,
     GamingReplyToggle,
     LockScreen,
     ToggleControlCenter,
@@ -30,6 +31,9 @@ pub enum HotkeyEvent {
     Quit,
     KeyChar(char),
     KeyBackspace,
+    KeyDelete,
+    KeySelectAll,
+    KeyCopy,
     KeyEnter,
     KeyEscape,
     KeyUp,
@@ -58,6 +62,8 @@ pub fn classify_key(
         return match vk {
             x if x == b'L' as u32 => Some(HotkeyEvent::LockScreen),
             x if x == b'C' as u32 => Some(HotkeyEvent::ToggleControlCenter),
+            x if x == b'S' as u32 => Some(HotkeyEvent::OpenCustomize),
+            x if x == b'A' as u32 => Some(HotkeyEvent::OpenAppLibrary),
             x if x == b'Q' as u32 => Some(HotkeyEvent::Quit),
             _ => None,
         };
@@ -71,7 +77,21 @@ pub fn classify_key(
         }
     }
 
-    if !capture_text || ctrl || alt {
+    if !capture_text {
+        return None;
+    }
+
+    if ctrl && !alt && !shift {
+        if vk == b'A' as u32 {
+            return Some(HotkeyEvent::KeySelectAll);
+        }
+        if vk == b'C' as u32 {
+            return Some(HotkeyEvent::KeyCopy);
+        }
+        return None;
+    }
+
+    if ctrl || alt {
         return None;
     }
 
@@ -83,6 +103,9 @@ pub fn classify_key(
     }
     if vk == VK_BACK.0 as u32 {
         return Some(HotkeyEvent::KeyBackspace);
+    }
+    if vk == VK_DELETE.0 as u32 {
+        return Some(HotkeyEvent::KeyDelete);
     }
     if vk == VK_UP.0 as u32 {
         return Some(HotkeyEvent::KeyUp);

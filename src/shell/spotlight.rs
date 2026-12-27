@@ -195,6 +195,7 @@ pub struct SpotlightOverlay {
     pub open: bool,
     pub show_library: bool,
     pub query: String,
+    pub all_selected: bool,
     pub anim: Spring1D,
     pub indexed_apps: Vec<PinnedApp>,
     pub selected_idx: usize,
@@ -226,6 +227,7 @@ impl SpotlightOverlay {
             open: false,
             show_library: false,
             query: String::new(),
+            all_selected: false,
             anim: Spring1D::new(0.0),
             indexed_apps,
             selected_idx: 0,
@@ -236,6 +238,7 @@ impl SpotlightOverlay {
         self.open = true;
         self.show_library = false;
         self.query.clear();
+        self.all_selected = false;
         self.selected_idx = 0;
         self.anim.set_target(1.0);
     }
@@ -244,12 +247,14 @@ impl SpotlightOverlay {
         self.open = true;
         self.show_library = true;
         self.query.clear();
+        self.all_selected = false;
         self.selected_idx = 0;
         self.anim.set_target(1.0);
     }
 
     pub fn close(&mut self) {
         self.open = false;
+        self.all_selected = false;
         self.anim.set_target(0.0);
     }
 
@@ -257,9 +262,29 @@ impl SpotlightOverlay {
         self.anim.step(dt, 280.0, 26.0);
     }
 
+    pub fn select_all(&mut self) {
+        if !self.query.is_empty() {
+            self.all_selected = true;
+        }
+    }
+
+    pub fn copy_value(&self) -> Option<String> {
+        if let Some(val) = self.math_result() {
+            return Some(format_math_value(val));
+        }
+        if !self.query.is_empty() {
+            return Some(self.query.clone());
+        }
+        None
+    }
+
     pub fn type_char(&mut self, ch: char) {
         if ch.is_control() {
             return;
+        }
+        if self.all_selected {
+            self.query.clear();
+            self.all_selected = false;
         }
         if self.query.chars().count() < MAX_QUERY_CHARS {
             self.query.push(ch);
@@ -268,8 +293,21 @@ impl SpotlightOverlay {
     }
 
     pub fn backspace(&mut self) {
-        self.query.pop();
+        if self.all_selected {
+            self.query.clear();
+            self.all_selected = false;
+        } else {
+            self.query.pop();
+        }
         self.selected_idx = 0;
+    }
+
+    pub fn delete(&mut self) {
+        if self.all_selected {
+            self.query.clear();
+            self.all_selected = false;
+            self.selected_idx = 0;
+        }
     }
 
     pub fn select_prev(&mut self) {
@@ -423,7 +461,32 @@ impl SpotlightOverlay {
                 radiusY: 24.0,
             };
             dc.FillRoundedRectangle(&pill_rr, &pill_brush);
-            dc.DrawRoundedRectangle(&pill_rr, &pill_rim_brush, 1.0, None);
+            dc.DrawRoundedRectangle(
+                &pill_rr,
+                if self.all_selected { &red_brush } else { &pill_rim_brush },
+                if self.all_selected { 1.4 } else { 1.0 },
+                None,
+            );
+
+            if self.all_selected && !self.query.is_empty() {
+                let sel_fill = rgba_f(215, 25, 33, 0.32 * a);
+                if let Ok(sel_hi) = dc.CreateSolidColorBrush(&sel_fill, None) {
+                    let hi_w = (self.query.chars().count() as f32 * 9.8 + 16.0)
+                        .min((pill_rr.rect.right - pill_rr.rect.left) - 40.0)
+                        .max(24.0);
+                    let hi_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: pill_rr.rect.left + 16.0,
+                            top: pill_rr.rect.top + 8.0,
+                            right: pill_rr.rect.left + 16.0 + hi_w,
+                            bottom: pill_rr.rect.bottom - 8.0,
+                        },
+                        radiusX: 8.0,
+                        radiusY: 8.0,
+                    };
+                    dc.FillRoundedRectangle(&hi_rr, &sel_hi);
+                }
+            }
 
             let search_text = if self.query.is_empty() {
                 "Search apps or calculate..."
@@ -806,5 +869,31 @@ mod tests {
         assert_eq!(spot.selected_idx, 0);
         spot.select_prev();
         assert_eq!(spot.selected_idx, 0);
+    }
+
+    #[test]
+    fn spotlight_ctrl_a_select_all_and_replace() {
+        let cfg = AppConfig::default();
+        let mut spot = SpotlightOverlay::new(&cfg);
+        spot.open_search();
+        for ch in "12 + 34".chars() {
+            spot.type_char(ch);
+        }
+        assert!(!spot.all_selected);
+        spot.select_all();
+        assert!(spot.all_selected);
+        assert_eq!(spot.copy_value(), Some("46".to_string()));
+
+        // Typing replaces entire selected query.
+        spot.type_char('9');
+        assert!(!spot.all_selected);
+        assert_eq!(spot.query, "9");
+
+        // Select all + Delete clears query cleanly.
+        spot.select_all();
+        assert!(spot.all_selected);
+        spot.delete();
+        assert!(!spot.all_selected);
+        assert!(spot.query.is_empty());
     }
 }

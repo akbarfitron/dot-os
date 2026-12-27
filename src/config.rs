@@ -235,7 +235,7 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("svg"))
             .count();
-        assert_eq!(svg_count, 18);
+        assert!(svg_count >= 48, "expected at least 48 downloaded svg icons, found {svg_count}");
 
         for name in expected {
             let p = icons_dir.join(name);

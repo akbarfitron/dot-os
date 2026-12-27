@@ -24,10 +24,13 @@ use nothing_os::config::{
 };
 use nothing_os::gpu::{is_fullscreen_game_active, GpuContext, OverlaySurface, SvgIconCache};
 use nothing_os::input::{HotkeyEvent, KeyboardHookHandle};
-use nothing_os::optimizer::{apply_tweak, default_backup_path, ShellGuard};
+use nothing_os::optimizer::{
+    apply_tweak, default_backup_path, restore_all_defaults, ShellGuard, TweakId,
+};
 use nothing_os::shell::{
-    ControlAction, ControlCenter, DarkGlassDock, DockAction, LockscreenOverlay, MenuBarAction,
-    MenuBarState, NotificationEngine, SplitMenuBar, SpotlightOverlay, Toast,
+    ClockPopover, ControlAction, ControlCenter, CustomizeAction, CustomizeStudio, DarkGlassDock,
+    DockAction, LockscreenOverlay, MenuBarAction, MenuBarState, NotchPopover, NotificationEngine,
+    SplitMenuBar, SpotlightOverlay, StartMenuAction, StartMenuOverlay, Toast,
 };
 
 struct SingleInstanceGuard(HANDLE);
@@ -218,6 +221,51 @@ fn point_in_rect(x: f32, y: f32, r: (f32, f32, f32, f32)) -> bool {
     x >= r.0 && x <= r.0 + r.2 && y >= r.1 && y <= r.1 + r.3
 }
 
+#[link(name = "user32")]
+extern "system" {
+    fn OpenClipboard(hwnd_new_owner: HWND) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(u_format: u32, h_mem: HANDLE) -> HANDLE;
+    fn CloseClipboard() -> i32;
+}
+
+fn copy_text_to_clipboard(text: &str) -> bool {
+    use windows::Win32::Foundation::GlobalFree;
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    const CF_UNICODETEXT: u32 = 13;
+
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+
+    unsafe {
+        if OpenClipboard(HWND::default()) == 0 {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            let _ = GlobalFree(hmem);
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        let _ = GlobalUnlock(hmem);
+
+        let res = SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0));
+        let _ = CloseClipboard();
+        if res.is_invalid() {
+            let _ = GlobalFree(hmem);
+            return false;
+        }
+        true
+    }
+}
+
 fn run_smoke_test(cfg: &AppConfig) -> i32 {
     let gpu = match GpuContext::new() {
         Ok(g) => g,
@@ -247,6 +295,10 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
     let menubar = SplitMenuBar::new(screen_w);
     let mut dock = DarkGlassDock::new_headless(screen_w, screen_h, cfg);
     let control_center = ControlCenter::new(screen_w, cfg);
+    let notch = NotchPopover::new(screen_w);
+    let clock_popover = ClockPopover::new(screen_w);
+    let start_menu = StartMenuOverlay::new(screen_w, screen_h);
+    let customize = CustomizeStudio::new(screen_w, screen_h, cfg);
     let notifications = NotificationEngine::new(cfg.game_mode_whitelist.clone());
     let spotlight = SpotlightOverlay::new(cfg);
     let lockscreen = LockscreenOverlay::new(cfg.lockscreen_clock);
@@ -265,7 +317,11 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
             Ok(dc) => {
                 menubar.render(dc, &gpu.fonts, &bar_state);
                 dock.render(dc, &gpu.fonts, &svgs);
+                notch.render(dc, &gpu.fonts);
+                clock_popover.render(dc, &gpu.fonts, &time_hm, &date_line);
                 control_center.render(dc, &gpu.fonts, &svgs);
+                start_menu.render(dc, &gpu.fonts, &svgs);
+                customize.render(dc, &gpu.fonts);
                 notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs);
                 spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
                 lockscreen.render(dc, &gpu.fonts, &svgs, screen_w, screen_h, &time_hm, &date_line);
@@ -334,6 +390,10 @@ fn main() {
     let menubar = SplitMenuBar::new(screen_w);
     let mut dock = DarkGlassDock::new_headless(screen_w, screen_h, &cfg);
     let mut control_center = ControlCenter::new(screen_w, &cfg);
+    let mut notch = NotchPopover::new(screen_w);
+    let mut clock_popover = ClockPopover::new(screen_w);
+    let mut start_menu = StartMenuOverlay::new(screen_w, screen_h);
+    let mut customize = CustomizeStudio::new(screen_w, screen_h, &cfg);
     let mut notifications = NotificationEngine::new(cfg.game_mode_whitelist.clone());
     let mut spotlight = SpotlightOverlay::new(&cfg);
     let mut lockscreen = LockscreenOverlay::new(cfg.lockscreen_clock);
@@ -380,12 +440,111 @@ fn main() {
                     } else {
                         spotlight.close();
                     }
+                } else if customize.open {
+                    if point_in_rect(x, y, customize.panel_rect()) {
+                        match customize.hit_test_click(x, y) {
+                            CustomizeAction::SetIconVariant(v) => {
+                                dock.icon_variant = v;
+                                cfg.icon_variant = v;
+                                let _ = save_config_atomic(&cfg_path, &cfg);
+                            }
+                            CustomizeAction::SetFontMode(fm) => {
+                                cfg.font_mode = fm;
+                                let _ = save_config_atomic(&cfg_path, &cfg);
+                            }
+                            CustomizeAction::SetDockOpacity(op) => {
+                                dock.dock_opacity = op;
+                                cfg.dock_opacity = op;
+                                let _ = save_config_atomic(&cfg_path, &cfg);
+                            }
+                            CustomizeAction::ApplyAtlasTweaks => {
+                                let bp = default_backup_path();
+                                let mut applied_cnt = 0usize;
+                                for id in [
+                                    TweakId::DisableWidgetsWebView2,
+                                    TweakId::DisableCopilot,
+                                    TweakId::DisableBackgroundApps,
+                                ] {
+                                    if apply_tweak(id, &bp).applied {
+                                        applied_cnt += 1;
+                                    }
+                                }
+                                customize.status_line = format!(
+                                    "Selesai: {applied_cnt}/3 tweak RAM aktif (backup aman)."
+                                );
+                                notifications.push_toast(
+                                    Toast::system("Optimizer Atlas", &customize.status_line),
+                                    false,
+                                );
+                            }
+                            CustomizeAction::RestoreWindowsDefaults => {
+                                let results = restore_all_defaults(&default_backup_path());
+                                let ok_cnt = results.iter().filter(|r| r.applied).count();
+                                customize.status_line = format!(
+                                    "Dipulihkan: {ok_cnt}/{} pengaturan Windows default.",
+                                    results.len()
+                                );
+                                notifications.push_toast(
+                                    Toast::system("Restore Default", &customize.status_line),
+                                    false,
+                                );
+                            }
+                            CustomizeAction::ApplySingleTweak(id) => {
+                                let res = apply_tweak(id, &default_backup_path());
+                                customize.status_line = res.message.clone();
+                                notifications.push_toast(
+                                    Toast::system("Optimizer", &res.message),
+                                    false,
+                                );
+                            }
+                            CustomizeAction::None => {}
+                        }
+                    } else {
+                        customize.close();
+                    }
+                } else if start_menu.open {
+                    if point_in_rect(x, y, start_menu.panel_rect()) {
+                        match start_menu.hit_test_click(x, y) {
+                            StartMenuAction::Launch(target) => {
+                                start_menu.close();
+                                if target == "lock" {
+                                    lockscreen.lock();
+                                } else {
+                                    launch_target(&target);
+                                }
+                            }
+                            StartMenuAction::OpenCustomize => {
+                                start_menu.close();
+                                customize.open_panel();
+                            }
+                            StartMenuAction::LockScreen => {
+                                start_menu.close();
+                                lockscreen.lock();
+                            }
+                            StartMenuAction::OpenSpotlight => {
+                                start_menu.close();
+                                spotlight.open_search();
+                            }
+                            StartMenuAction::None => {}
+                        }
+                    } else {
+                        start_menu.close();
+                    }
+                } else if notch.open {
+                    if !notch.hit_test_click(x, y) {
+                        notch.close();
+                    }
+                } else if clock_popover.open {
+                    if !point_in_rect(x, y, clock_popover.panel_rect()) {
+                        clock_popover.close();
+                    }
                 } else if control_center.open {
                     if point_in_rect(x, y, control_center.panel_rect()) {
                         match control_center.hit_test_click(x, y) {
                             ControlAction::SetDockOpacity(op) => {
                                 dock.dock_opacity = op;
                                 cfg.dock_opacity = op;
+                                customize.dock_opacity = op;
                                 let _ = save_config_atomic(&cfg_path, &cfg);
                             }
                             ControlAction::TriggerOptimizer(id) => {
@@ -401,7 +560,7 @@ fn main() {
                             }
                             ControlAction::OpenSettings => {
                                 control_center.toggle();
-                                launch_target("ms-settings:");
+                                customize.open_panel();
                             }
                             _ => {}
                         }
@@ -414,8 +573,48 @@ fn main() {
                     notifications.close_drawer();
                 } else if !notifications.drawer_open {
                     match menubar.hit_test(x, y) {
-                        MenuBarAction::ToggleControlCenter => control_center.toggle(),
+                        MenuBarAction::OpenStartMenu => {
+                            notch.close();
+                            clock_popover.close();
+                            customize.close();
+                            if control_center.open {
+                                control_center.toggle();
+                            }
+                            start_menu.toggle();
+                        }
+                        MenuBarAction::ToggleNotch => {
+                            start_menu.close();
+                            clock_popover.close();
+                            customize.close();
+                            if control_center.open {
+                                control_center.toggle();
+                            }
+                            notch.toggle();
+                        }
+                        MenuBarAction::ToggleControlCenter => {
+                            notch.close();
+                            clock_popover.close();
+                            start_menu.close();
+                            customize.close();
+                            control_center.toggle();
+                        }
+                        MenuBarAction::ToggleClockPopover => {
+                            notch.close();
+                            start_menu.close();
+                            customize.close();
+                            if control_center.open {
+                                control_center.toggle();
+                            }
+                            clock_popover.toggle();
+                        }
                         MenuBarAction::ToggleNotifications => {
+                            notch.close();
+                            clock_popover.close();
+                            start_menu.close();
+                            customize.close();
+                            if control_center.open {
+                                control_center.toggle();
+                            }
                             notifications.drawer_open = !notifications.drawer_open;
                         }
                         MenuBarAction::OpenSpotlight => spotlight.open_search(),
@@ -474,11 +673,16 @@ fn main() {
                     }
                 }
                 HotkeyEvent::OpenAppLibrary => {
-                    if spotlight.open && spotlight.show_library {
-                        spotlight.close();
-                    } else {
-                        spotlight.open_with_library();
-                    }
+                    notch.close();
+                    clock_popover.close();
+                    customize.close();
+                    start_menu.toggle();
+                }
+                HotkeyEvent::OpenCustomize => {
+                    notch.close();
+                    clock_popover.close();
+                    start_menu.close();
+                    customize.toggle();
                 }
                 HotkeyEvent::LockScreen => {
                     if lockscreen.locked {
@@ -507,6 +711,28 @@ fn main() {
                         notifications.backspace();
                     } else if spotlight.open {
                         spotlight.backspace();
+                    }
+                }
+                HotkeyEvent::KeyDelete => {
+                    if spotlight.open {
+                        spotlight.delete();
+                    }
+                }
+                HotkeyEvent::KeySelectAll => {
+                    if spotlight.open {
+                        spotlight.select_all();
+                    }
+                }
+                HotkeyEvent::KeyCopy => {
+                    if spotlight.open {
+                        if let Some(val) = spotlight.copy_value() {
+                            if copy_text_to_clipboard(&val) {
+                                notifications.push_toast(
+                                    Toast::system("Disalin ke Clipboard", &val),
+                                    false,
+                                );
+                            }
+                        }
                     }
                 }
                 HotkeyEvent::KeyUp => {
@@ -548,6 +774,14 @@ fn main() {
                         notifications.close_drawer();
                     } else if spotlight.open {
                         spotlight.close();
+                    } else if customize.open {
+                        customize.close();
+                    } else if start_menu.open {
+                        start_menu.close();
+                    } else if notch.open {
+                        notch.close();
+                    } else if clock_popover.open {
+                        clock_popover.close();
                     } else if control_center.open {
                         control_center.toggle();
                     } else if lockscreen.locked {
@@ -570,6 +804,10 @@ fn main() {
 
         dock.step_animation(dt, cursor, fullscreen_game);
         control_center.step(dt);
+        notch.step(dt);
+        clock_popover.step(dt);
+        start_menu.step(dt);
+        customize.step(dt);
         notifications.step(dt);
         spotlight.step(dt);
         lockscreen.step(dt);
@@ -578,6 +816,7 @@ fn main() {
             .map(|(cx, cy)| {
                 let over_menubar = !fullscreen_game
                     && (point_in_rect(cx, cy, menubar.left_pill_rect())
+                        || point_in_rect(cx, cy, menubar.center_pill_rect())
                         || point_in_rect(cx, cy, menubar.right_pill_rect()));
                 let over_dock = dock.visible_height() > 6.0 && {
                     let (dx, dy, dw, dh) = dock.dock_rect();
@@ -585,14 +824,34 @@ fn main() {
                 };
                 let over_cc =
                     control_center.open && point_in_rect(cx, cy, control_center.panel_rect());
+                let over_notch = notch.open && point_in_rect(cx, cy, notch.panel_rect());
+                let over_clock =
+                    clock_popover.open && point_in_rect(cx, cy, clock_popover.panel_rect());
+                let over_start =
+                    start_menu.open && point_in_rect(cx, cy, start_menu.panel_rect());
+                let over_customize =
+                    customize.open && point_in_rect(cx, cy, customize.panel_rect());
                 let over_drawer = notifications.drawer_open
                     && point_in_rect(cx, cy, notifications.drawer_rect(screen_w));
-                over_menubar || over_dock || over_cc || over_drawer
+                over_menubar
+                    || over_dock
+                    || over_cc
+                    || over_notch
+                    || over_clock
+                    || over_start
+                    || over_customize
+                    || over_drawer
             })
             .unwrap_or(false);
 
         let interactive = lockscreen.locked
             || spotlight.open
+            || start_menu.open
+            || customize.open
+            || notch.open
+            || clock_popover.open
+            || control_center.open
+            || notifications.drawer_open
             || !notifications.is_click_through()
             || cursor_over_ui;
         surface.set_click_through(!interactive);
@@ -602,6 +861,11 @@ fn main() {
             || dock.items.iter().any(|i| !i.scale.is_settled());
         let is_animating = dock_animating
             || !control_center.anim.is_settled()
+            || !notch.anim.is_settled()
+            || !clock_popover.anim.is_settled()
+            || !start_menu.anim.is_settled()
+            || !customize.anim.is_settled()
+            || notch.timer_running
             || !spotlight.anim.is_settled()
             || !lockscreen.opacity.is_settled()
             || lockscreen.unlock_ripple.active;
@@ -643,9 +907,13 @@ fn main() {
                 if !fullscreen_game {
                     menubar.render(dc, &gpu.fonts, &bar_state);
                     notifications.render_drawer(dc, &gpu.fonts, &svgs, screen_w);
+                    notch.render(dc, &gpu.fonts);
+                    clock_popover.render(dc, &gpu.fonts, &time_hm, &date_line);
                 }
                 dock.render(dc, &gpu.fonts, &svgs);
                 control_center.render(dc, &gpu.fonts, &svgs);
+                start_menu.render(dc, &gpu.fonts, &svgs);
+                customize.render(dc, &gpu.fonts);
                 notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs);
                 spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
                 lockscreen.render(

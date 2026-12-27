@@ -20,12 +20,16 @@ const LEFT_PILL_W: f32 = 340.0;
 const CENTER_PILL_W: f32 = 280.0;
 const RIGHT_PILL_W: f32 = 360.0;
 const RIGHT_PILL_MARGIN: f32 = 16.0;
-const NOTIF_ZONE_W: f32 = 112.0;
+const NOTIF_ZONE_W: f32 = 108.0;
+const CLOCK_ZONE_W: f32 = 96.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuBarAction {
     None,
+    OpenStartMenu,
+    ToggleNotch,
     ToggleControlCenter,
+    ToggleClockPopover,
     ToggleNotifications,
     OpenSpotlight,
     Quit,
@@ -84,12 +88,20 @@ impl SplitMenuBar {
             if x < rx + NOTIF_ZONE_W {
                 return MenuBarAction::ToggleNotifications;
             }
+            if x >= rx + rw - CLOCK_ZONE_W {
+                return MenuBarAction::ToggleClockPopover;
+            }
             return MenuBarAction::ToggleControlCenter;
+        }
+
+        let (cx, cy, cw, ch) = self.center_pill_rect();
+        if point_in_rect(x, y, cx, cy, cw, ch) {
+            return MenuBarAction::ToggleNotch;
         }
 
         let (lx, ly, lw, lh) = self.left_pill_rect();
         if point_in_rect(x, y, lx, ly, lw, lh) {
-            return MenuBarAction::OpenSpotlight;
+            return MenuBarAction::OpenStartMenu;
         }
 
         MenuBarAction::None
@@ -272,7 +284,7 @@ impl SplitMenuBar {
                 ry + rh,
             );
 
-            // White inverted clock pill (clicking toggles Control Center)
+            // White inverted clock pill (clicking toggles separated Clock & Calendar popover)
             let clock_w = 92.0;
             let clock_h = 24.0;
             let clock_x = rx + rw - clock_w - 4.0;
@@ -380,21 +392,28 @@ mod tests {
             MenuBarAction::ToggleNotifications
         );
 
-        // Clicking WIFI · VOL or the white inverted clock pill toggles Control Center.
+        // Clicking WIFI · VOL toggles Control Center; white clock pill toggles ClockPopover.
         assert_eq!(
             bar.hit_test(rx + 180.0, ry + rh * 0.5),
             MenuBarAction::ToggleControlCenter
         );
         assert_eq!(
             bar.hit_test(rx + rw - 30.0, ry + rh * 0.5),
-            MenuBarAction::ToggleControlCenter
+            MenuBarAction::ToggleClockPopover
         );
 
-        // Clicking left pill opens Spotlight; empty gap between pills returns None.
+        // Clicking center notch toggles NotchPopover.
+        let (cx, cy, cw, ch) = bar.center_pill_rect();
+        assert_eq!(
+            bar.hit_test(cx + cw * 0.5, cy + ch * 0.5),
+            MenuBarAction::ToggleNotch
+        );
+
+        // Clicking left pill opens Nothing Start Menu; empty gap between pills returns None.
         let (lx, ly, _, lh) = bar.left_pill_rect();
         assert_eq!(
             bar.hit_test(lx + 60.0, ly + lh * 0.5),
-            MenuBarAction::OpenSpotlight
+            MenuBarAction::OpenStartMenu
         );
         assert_eq!(bar.hit_test(500.0, 26.0), MenuBarAction::None);
     }

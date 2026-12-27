@@ -50,11 +50,11 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, RegisterClassExW,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, LoadCursorW, RegisterClassExW,
+    SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, IDC_ARROW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
+    WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const FONT_NDOT: &str = "NDOT 47 (inspired by NOTHING)";
@@ -80,7 +80,8 @@ pub fn hex_color(hex: u32, alpha: f32) -> D2D1_COLOR_F {
     rgba_f(r, g, b, alpha)
 }
 
-/// Retint black strokes and fills in SVG markup to `hex_rgb` (preserving `fill="none"`).
+/// Retint black strokes and fills in SVG markup to `hex_rgb` (handles both stroke-based
+/// Nothing-LawnIcons and fill-based Simple Icons / Iconify SVGs cleanly).
 pub fn tint_svg_markup(svg: &str, hex_rgb: &str) -> String {
     let mut out = svg.to_string();
     let stroke_dq = format!("stroke=\"{hex_rgb}\"");
@@ -88,19 +89,73 @@ pub fn tint_svg_markup(svg: &str, hex_rgb: &str) -> String {
     let fill_dq = format!("fill=\"{hex_rgb}\"");
     let fill_sq = format!("fill='{hex_rgb}'");
 
-    for pat in ["stroke=\"#000000\"", "stroke=\"#000\"", "stroke=\"black\""] {
+    for pat in [
+        "stroke=\"#000000\"",
+        "stroke=\"#000\"",
+        "stroke=\"black\"",
+        "stroke=\"currentColor\"",
+    ] {
         out = out.replace(pat, &stroke_dq);
     }
-    for pat in ["stroke='#000000'", "stroke='#000'", "stroke='black'"] {
+    for pat in [
+        "stroke='#000000'",
+        "stroke='#000'",
+        "stroke='black'",
+        "stroke='currentColor'",
+    ] {
         out = out.replace(pat, &stroke_sq);
     }
-    for pat in ["fill=\"#000000\"", "fill=\"#000\"", "fill=\"black\""] {
+    for pat in [
+        "fill=\"#000000\"",
+        "fill=\"#000\"",
+        "fill=\"black\"",
+        "fill=\"currentColor\"",
+    ] {
         out = out.replace(pat, &fill_dq);
     }
-    for pat in ["fill='#000000'", "fill='#000'", "fill='black'"] {
+    for pat in [
+        "fill='#000000'",
+        "fill='#000'",
+        "fill='black'",
+        "fill='currentColor'",
+    ] {
         out = out.replace(pat, &fill_sq);
     }
+    // Fill-based Simple Icons SVGs often omit explicit `fill` on `<svg>` / `<path>`
+    let is_stroke_only = out.contains("fill=\"none\"") || out.contains("fill='none'");
+    if !is_stroke_only && !out.contains(&fill_dq) && !out.contains(&fill_sq) {
+        if let Some(pos) = out.find("<svg ") {
+            out.insert_str(pos + 5, &format!("fill=\"{hex_rgb}\" "));
+        }
+    }
     out
+}
+
+fn detect_svg_viewport(svg: &str) -> f32 {
+    if let Some(idx) = svg.find("viewBox=\"") {
+        let rest = &svg[idx + 9..];
+        if let Some(end) = rest.find('"') {
+            let parts: Vec<f32> = rest[..end]
+                .split_whitespace()
+                .filter_map(|p| p.parse::<f32>().ok())
+                .collect();
+            if parts.len() == 4 && parts[2] > 0.0 {
+                return parts[2];
+            }
+        }
+    }
+    if let Some(idx) = svg.find("width=\"") {
+        let rest = &svg[idx + 7..];
+        if let Some(end) = rest.find('"') {
+            let num = rest[..end].trim_end_matches("px");
+            if let Ok(v) = num.parse::<f32>() {
+                if v > 0.0 {
+                    return v;
+                }
+            }
+        }
+    }
+    192.0
 }
 
 pub struct FontPalette {
@@ -149,7 +204,7 @@ impl FontPalette {
 
 pub struct SvgIconCache {
     icons: HashMap<String, String>,
-    doc_cache: RefCell<HashMap<(String, String), ID2D1SvgDocument>>,
+    doc_cache: RefCell<HashMap<(String, String), (ID2D1SvgDocument, f32)>>,
 }
 
 impl SvgIconCache {
@@ -208,12 +263,13 @@ impl SvgIconCache {
     ) -> bool {
         let key = (name.to_lowercase(), tint_hex.to_string());
         let cached = self.doc_cache.borrow().get(&key).cloned();
-        let svg_doc = if let Some(cached) = cached {
+        let (svg_doc, native_vp) = if let Some(cached) = cached {
             cached
         } else {
             let Some(raw) = self.get_raw(&key.0) else {
                 return false;
             };
+            let vp_sz = detect_svg_viewport(raw);
             let tinted = tint_svg_markup(raw, tint_hex);
             let bytes = tinted.as_bytes();
             if bytes.is_empty() {
@@ -238,23 +294,25 @@ impl SvgIconCache {
                 };
 
                 let viewport = D2D_SIZE_F {
-                    width: 192.0,
-                    height: 192.0,
+                    width: vp_sz,
+                    height: vp_sz,
                 };
                 let Ok(doc) = dc.CreateSvgDocument(&stream, viewport) else {
                     return false;
                 };
                 doc
             };
-            self.doc_cache.borrow_mut().insert(key, created.clone());
-            created
+            self.doc_cache
+                .borrow_mut()
+                .insert(key, (created.clone(), vp_sz));
+            (created, vp_sz)
         };
 
         unsafe {
             let mut prev = Matrix3x2::default();
             dc.GetTransform(&mut prev);
 
-            let scale = size / 192.0;
+            let scale = size / native_vp.max(1.0);
             let local = Matrix3x2 {
                 M11: scale,
                 M12: 0.0,
@@ -390,6 +448,12 @@ unsafe extern "system" fn overlay_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_SETCURSOR {
+        if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+            SetCursor(arrow);
+            return LRESULT(1);
+        }
+    }
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
@@ -423,6 +487,7 @@ impl OverlaySurface {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(overlay_wndproc),
             hInstance: hinstance,
+            hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
             lpszClassName: PCWSTR(class_h.as_ptr()),
             ..Default::default()
         };
@@ -433,7 +498,8 @@ impl OverlaySurface {
             }
         }
 
-        let mut ex_style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        let mut ex_style =
+            WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
         if click_through {
             ex_style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
         }
@@ -662,7 +728,7 @@ mod tests {
     fn svg_icon_cache_loads_all_18_nothing_icons() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("icons");
         let cache = SvgIconCache::load_from_dir(&dir);
-        assert_eq!(cache.count(), 18);
+        assert!(cache.count() >= 48, "expected at least 48 downloaded svg icons, found {}", cache.count());
         assert!(cache.get_raw("whatsapp").is_some());
         assert!(cache.get_raw("browser").is_some());
         assert!(cache.get_raw("settings").is_some());
