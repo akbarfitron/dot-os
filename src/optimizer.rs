@@ -4,7 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    BOOL, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, RECT, WIN32_ERROR,
+    BOOL, COLORREF, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, RECT,
+    WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -16,9 +17,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GetSystemMetrics, GetWindowLongPtrW, IsWindowVisible, IsZoomed,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, SM_CXSCREEN, SM_CYSCREEN,
-    SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOW, WS_EX_TOOLWINDOW,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    GWL_EXSTYLE, LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE, SPI_GETWORKAREA,
+    SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW,
 };
 
 const PATH_EXPLORER_ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
@@ -655,9 +657,37 @@ impl ShellGuard {
             if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
                 if !hwnd.is_invalid() {
                     unsafe {
+                        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                        if (ex & WS_EX_LAYERED.0 as isize) == 0 {
+                            let _ = SetWindowLongPtrW(
+                                hwnd,
+                                GWL_EXSTYLE,
+                                ex | WS_EX_LAYERED.0 as isize,
+                            );
+                        }
+                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
                         let _ = ShowWindow(hwnd, SW_HIDE);
                     }
                     self.taskbar_hidden = true;
+                }
+            }
+        }
+    }
+
+    /// Re-hides `Shell_TrayWnd` if Windows Explorer attempts to auto-unhide it when the user
+    /// hovers the bottom screen edge for Nothing Dock (O(1) fast path when already hidden).
+    pub fn keep_taskbar_hidden(&self) {
+        if !self.taskbar_hidden {
+            return;
+        }
+        for cls in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            let class_w = to_wide(cls);
+            if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
+                if !hwnd.is_invalid() && unsafe { IsWindowVisible(hwnd).as_bool() } {
+                    unsafe {
+                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
                 }
             }
         }
@@ -696,6 +726,7 @@ impl ShellGuard {
             if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
                 if !hwnd.is_invalid() {
                     unsafe {
+                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
                         let _ = ShowWindow(hwnd, SW_SHOW);
                     }
                 }
@@ -728,6 +759,7 @@ impl ShellGuard {
             let class_w = to_wide(cls);
             match unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) } {
                 Ok(hwnd) if !hwnd.is_invalid() => unsafe {
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
                     let _ = ShowWindow(hwnd, SW_SHOW);
                 },
                 _ if cls == "Shell_TrayWnd" => {

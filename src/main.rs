@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, PeekMessageW, SetForegroundWindow,
     SetProcessDPIAware, TranslateMessage, GWL_EXSTYLE, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
     SW_SHOWNORMAL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
-    WS_EX_TOOLWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 use nothing_os::apps::{
@@ -429,8 +429,22 @@ unsafe extern "system" fn enum_desktop_occluders_cb(hwnd: HWND, lparam: LPARAM) 
         return BOOL(1);
     }
 
+    if matches!(
+        class_name.as_str(),
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "Progman"
+            | "WorkerW"
+            | "Windows.UI.Core.CoreWindow"
+            | "EdgeUiInputTopWndClass"
+            | "Xaml_WindowedPopupClass"
+            | "XamlExplorerHostIslandWindow"
+    ) {
+        return BOOL(1);
+    }
+
     let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-    if (ex & WS_EX_TOOLWINDOW.0) != 0 {
+    if (ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0)) != 0 {
         return BOOL(1);
     }
 
@@ -445,8 +459,13 @@ unsafe extern "system" fn enum_desktop_occluders_cb(hwnd: HWND, lparam: LPARAM) 
         return BOOL(1);
     }
 
+    // Real desktop apps always have a non-empty window title; untitled XAML/system host
+    // surfaces must never vanish Desktop Widgets on an empty desktop.
     let tlen = GetWindowTextLengthW(hwnd);
-    let title = if tlen > 0 && tlen < 128 {
+    if tlen <= 0 {
+        return BOOL(1);
+    }
+    let title = if tlen < 128 {
         let mut tbuf = [0u16; 128];
         let copied = GetWindowTextW(hwnd, &mut tbuf);
         if copied > 0 {
@@ -2019,11 +2038,17 @@ fn main() {
         last_tick = now;
 
         let cursor = cursor_pos();
+        if let Some((_, cy)) = cursor {
+            if cy >= (screen_h as f32 - 14.0) {
+                shell_guard.keep_taskbar_hidden();
+            }
+        }
 
         // Poll external hardware/HID/ACPI/Bluetooth volume changes every 250ms so Volume OSD
         // appears even on laptops/headsets that adjust endpoint volume bypassing WH_KEYBOARD_LL.
         if now.duration_since(last_audio_poll) >= Duration::from_millis(250) {
             last_audio_poll = now;
+            shell_guard.keep_taskbar_hidden();
             if let Some((pct, muted)) = get_master_volume_and_mute() {
                 if last_audio_state != Some((pct, muted)) {
                     last_audio_state = Some((pct, muted));
