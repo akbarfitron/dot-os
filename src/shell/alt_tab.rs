@@ -1,5 +1,7 @@
 //! Nothing OS Alt+Tab Window Switcher (Page 11A: Dark Transparent Glass + Binary Flip active card).
 
+use std::collections::HashMap;
+
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
@@ -23,6 +25,7 @@ use crate::config::COLOR_NOTHING_RED;
 use crate::gpu::{hex_color, FontPalette, SvgIconCache, FONT_MONO, FONT_NDOT, FONT_SANS};
 use crate::motion::Spring1D;
 use crate::shell::thumb::WindowThumbnailCache;
+use crate::shell::tray_apps::snapshot_pid_exe_map;
 
 #[derive(Debug, Clone)]
 pub struct SwitcherWindow {
@@ -321,7 +324,7 @@ impl AltTabSwitcher {
                 svgs.draw_icon_alpha(dc, &win.icon_svg, icx - 8.5, icy - 8.5, 17.0, "#FFFFFF", alpha);
 
                 // Main heading: clean App Name FIRST; subtitle: window tab/document title
-                let app_name = pretty_app_name(&win.exe_name);
+                let app_name = pretty_app_name_with_title(&win.exe_name, &win.title);
                 if let Some(ref fmt) = title_fmt {
                     let short_app: String = app_name.chars().take(16).collect();
                     let tu: Vec<u16> = short_app.encode_utf16().collect();
@@ -397,9 +400,37 @@ impl AltTabSwitcher {
 }
 
 pub fn pretty_app_name(exe_name: &str) -> String {
+    pretty_app_name_with_title(exe_name, "")
+}
+
+pub fn pretty_app_name_with_title(exe_name: &str, title: &str) -> String {
     let lower = exe_name.to_lowercase();
+    if lower == "applicationframehost.exe" {
+        let tl = title.to_lowercase();
+        if tl.contains("whatsapp") {
+            return "WhatsApp".to_string();
+        } else if tl.contains("photos") || tl.contains("foto") {
+            return "Photos".to_string();
+        } else if tl.contains("settings") || tl.contains("setelan") {
+            return "Settings".to_string();
+        } else if tl.contains("store") {
+            return "Microsoft Store".to_string();
+        } else if tl.contains("calculator") || tl.contains("kalkulator") {
+            return "Calculator".to_string();
+        } else if tl.contains("clock") || tl.contains("jam") {
+            return "Clock".to_string();
+        } else if tl.contains("weather") || tl.contains("cuaca") {
+            return "Weather".to_string();
+        } else if tl.contains("xbox") {
+            return "Xbox".to_string();
+        } else if !title.trim().is_empty() {
+            return title.trim().chars().take(18).collect();
+        }
+    }
     if lower.contains("valorant") {
         "VALORANT".to_string()
+    } else if lower.contains("riotclient") {
+        "Riot Client".to_string()
     } else if lower.contains("brave") {
         "Brave".to_string()
     } else if lower.contains("chrome") {
@@ -420,6 +451,12 @@ pub fn pretty_app_name(exe_name: &str) -> String {
         "After Effects".to_string()
     } else if lower.contains("illustrator") {
         "Illustrator".to_string()
+    } else if lower.contains("lightroom") {
+        "Lightroom".to_string()
+    } else if lower.contains("creative cloud") {
+        "Adobe CC".to_string()
+    } else if lower.contains("cinema 4d") || lower.contains("cinema4d") {
+        "Cinema 4D".to_string()
     } else if lower.contains("blender") {
         "Blender".to_string()
     } else if lower.contains("steam") {
@@ -428,20 +465,29 @@ pub fn pretty_app_name(exe_name: &str) -> String {
         "Spotify".to_string()
     } else if lower.contains("windowsterminal") || lower == "wt.exe" {
         "Terminal".to_string()
+    } else if lower.contains("powershell") || lower == "pwsh.exe" {
+        "PowerShell".to_string()
     } else if lower.contains("explorer") {
         "File Explorer".to_string()
     } else if lower.contains("antigravity") {
         "Antigravity".to_string()
-    } else if lower.contains("code") {
+    } else if lower == "code.exe" || lower.contains("code - insiders") {
         "VS Code".to_string()
     } else if lower.contains("figcraft") {
         "FigCraft".to_string()
+    } else if lower.contains("figma") {
+        "Figma".to_string()
+    } else if lower.contains("obs64") || lower.contains("obs32") {
+        "OBS Studio".to_string()
     } else if lower.contains("vlc") {
         "VLC".to_string()
     } else if lower.contains("notepad") {
         "Notepad".to_string()
     } else {
-        let stem = exe_name.strip_suffix(".exe").or_else(|| exe_name.strip_suffix(".EXE")).unwrap_or(exe_name);
+        let stem = exe_name
+            .strip_suffix(".exe")
+            .or_else(|| exe_name.strip_suffix(".EXE"))
+            .unwrap_or(exe_name);
         let mut chars = stem.chars();
         match chars.next() {
             Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
@@ -451,47 +497,163 @@ pub fn pretty_app_name(exe_name: &str) -> String {
 }
 
 pub fn map_exe_to_svg(exe_lower: &str) -> &'static str {
-    if exe_lower.contains("valorant") || exe_lower.contains("riot") {
-        "valorant"
-    } else if exe_lower.contains("whatsapp") {
-        "whatsapp"
-    } else if exe_lower.contains("discord") {
-        "discord"
-    } else if exe_lower.contains("brave") || exe_lower.contains("msedge") {
-        "browser"
-    } else if exe_lower.contains("chrome") {
-        "chrome"
-    } else if exe_lower.contains("firefox") {
-        "firefox"
-    } else if exe_lower.contains("photoshop") {
-        "photoshop"
-    } else if exe_lower.contains("premiere") {
-        "premiere"
-    } else if exe_lower.contains("afterfx") {
-        "after_effects"
-    } else if exe_lower.contains("illustrator") {
-        "illustrator"
-    } else if exe_lower.contains("blender") {
-        "blender"
-    } else if exe_lower.contains("spotify") {
-        "music"
-    } else if exe_lower.contains("steam") {
-        "steam"
-    } else if exe_lower.contains("vlc") {
-        "vlc_media"
-    } else if exe_lower.contains("windowsterminal") || exe_lower.contains("wt.exe") || exe_lower.contains("cmd") || exe_lower.contains("powershell") {
-        "terminal"
-    } else if exe_lower.contains("notepad") {
-        "notes"
-    } else if exe_lower.contains("calc") {
-        "calculator"
-    } else if exe_lower.contains("explorer") {
-        "files"
-    } else if exe_lower.contains("systemsettings") {
-        "settings"
-    } else {
-        "files"
+    map_exe_and_title_to_svg(exe_lower, "")
+}
+
+/// Maps a running process executable (+ optional window title for UWP `ApplicationFrameHost.exe`)
+/// to its exact authentic downloaded SVG stem in `assets/icons/`.
+pub fn map_exe_and_title_to_svg(exe_lower: &str, title: &str) -> &'static str {
+    let exe = exe_lower.to_lowercase();
+    if exe == "applicationframehost.exe" {
+        let tl = title.to_lowercase();
+        if tl.contains("whatsapp") {
+            return "whatsapp";
+        } else if tl.contains("photos") || tl.contains("foto") {
+            return "gallery";
+        } else if tl.contains("settings") || tl.contains("setelan") {
+            return "settings";
+        } else if tl.contains("store") {
+            return "microsoft_store";
+        } else if tl.contains("calculator") || tl.contains("kalkulator") {
+            return "calculator";
+        } else if tl.contains("clock") || tl.contains("jam") {
+            return "clock";
+        } else if tl.contains("weather") || tl.contains("cuaca") {
+            return "weather";
+        } else if tl.contains("xbox") {
+            return "xbox";
+        } else if tl.contains("snipping") {
+            return "snipping_tool";
+        } else if tl.contains("recorder") || tl.contains("rekam") {
+            return "recorder";
+        } else if tl.contains("calendar") || tl.contains("kalender") {
+            return "calendar";
+        }
     }
+
+    if exe.contains("valorant") {
+        "valorant"
+    } else if exe.contains("riot") || exe.contains("vgtray") {
+        "riot"
+    } else if exe.contains("whatsapp") {
+        "whatsapp"
+    } else if exe.contains("discord") {
+        "discord"
+    } else if exe.contains("brave") || exe.contains("msedge") || exe.contains("opera") {
+        "browser"
+    } else if exe.contains("chrome") {
+        "chrome"
+    } else if exe.contains("firefox") {
+        "firefox"
+    } else if exe.contains("photoshop") {
+        "photoshop"
+    } else if exe.contains("premiere") {
+        "premiere"
+    } else if exe.contains("afterfx") || exe.contains("after effects") {
+        "after_effects"
+    } else if exe.contains("illustrator") {
+        "illustrator"
+    } else if exe.contains("lightroom") {
+        "lightroom"
+    } else if exe.contains("creative cloud") || exe.contains("ccxprocess") {
+        "creative_cloud"
+    } else if exe.contains("cinema 4d") || exe.contains("cinema4d") {
+        "cinema4d"
+    } else if exe.contains("blender") {
+        "blender"
+    } else if exe.contains("figma") || exe.contains("figcraft") {
+        "figma"
+    } else if exe.contains("chatgpt") {
+        "chatgpt"
+    } else if exe.contains("antigravity")
+        || exe == "code.exe"
+        || exe.contains("code - insiders")
+        || exe.contains("cursor")
+        || exe.contains("windsurf")
+        || exe == "devenv.exe"
+    {
+        "terminal"
+    } else if exe.contains("powershell") || exe == "pwsh.exe" {
+        "powershell"
+    } else if exe.contains("windowsterminal") || exe == "wt.exe" || exe == "cmd.exe" {
+        "terminal"
+    } else if exe.contains("git") {
+        "git"
+    } else if exe.contains("python") {
+        "python"
+    } else if exe.contains("node") {
+        "nodejs"
+    } else if exe.contains("wsl") || exe.contains("ubuntu") {
+        "wsl"
+    } else if exe.contains("spotify") {
+        "music"
+    } else if exe.contains("steam") {
+        "steam"
+    } else if exe.contains("rockstar") {
+        "rockstar"
+    } else if exe.contains("xbox") {
+        "xbox"
+    } else if exe.contains("obs64") || exe.contains("obs32") {
+        "video"
+    } else if exe.contains("vlc") {
+        "vlc_media"
+    } else if exe.contains("nvidia") || exe.contains("nvcontainer") || exe.contains("nvcplui") {
+        "nvidia"
+    } else if exe.contains("tailscale") {
+        "tailscale"
+    } else if exe.contains("cloudflare") || exe.contains("warp") {
+        "cloudflare"
+    } else if exe.contains("teamviewer") {
+        "teamviewer"
+    } else if exe.contains("7z") {
+        "archive_7zip"
+    } else if exe.contains("winrar") {
+        "winrar"
+    } else if exe.contains("snipping") || exe.contains("screenclip") {
+        "snipping_tool"
+    } else if exe.contains("soundrecorder") {
+        "recorder"
+    } else if exe.contains("photos") || exe == "mspaint.exe" {
+        "gallery"
+    } else if exe.contains("outlook") || exe.contains("calendar") {
+        "calendar"
+    } else if exe.contains("notepad") {
+        "notes"
+    } else if exe.contains("calc") {
+        "calculator"
+    } else if exe.contains("explorer") || exe.contains("onedrive") {
+        "files"
+    } else if exe.contains("winstore") {
+        "microsoft_store"
+    } else if exe.contains("systemsettings") || exe.contains("powertoys") {
+        "settings"
+    } else if exe.contains("securityhealth") {
+        "lock"
+    } else if exe.contains("linkedin") {
+        "linkedin"
+    } else {
+        "monitor"
+    }
+}
+
+/// Returns a canonical deduplication key for a running window so multiple UWP apps hosted under
+/// `ApplicationFrameHost.exe` (e.g. WhatsApp, Photos, Settings) NEVER collide into one slot.
+pub fn classify_window_dedup_key(exe_name: &str, title: &str) -> String {
+    let lower = exe_name.to_lowercase();
+    if lower == "applicationframehost.exe" {
+        let svg = map_exe_and_title_to_svg(&lower, title);
+        if svg != "monitor" {
+            return format!("uwp:{svg}");
+        }
+        let slug: String = title
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(20)
+            .collect();
+        return format!("uwp:{slug}");
+    }
+    lower
 }
 
 fn focus_hwnd(hwnd_raw: isize) {
@@ -509,6 +671,7 @@ fn focus_hwnd(hwnd_raw: isize) {
 
 struct EnumCtx {
     self_pid: u32,
+    pid_fallback: Option<HashMap<u32, String>>,
     out: Vec<SwitcherWindow>,
 }
 
@@ -549,8 +712,11 @@ unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if title.is_empty() || title == "Program Manager" {
         return BOOL(1);
     }
-    let exe_name = process_exe_name(pid).unwrap_or_else(|| "app.exe".to_string());
-    let icon_svg = map_exe_to_svg(&exe_name.to_lowercase()).to_string();
+    let exe_name = process_exe_name(pid).unwrap_or_else(|| {
+        let map = ctx.pid_fallback.get_or_insert_with(snapshot_pid_exe_map);
+        map.get(&pid).cloned().unwrap_or_default()
+    });
+    let icon_svg = map_exe_and_title_to_svg(&exe_name.to_lowercase(), &title).to_string();
     ctx.out.push(SwitcherWindow {
         hwnd_raw: hwnd.0 as isize,
         title,
@@ -578,6 +744,7 @@ fn process_exe_name(pid: u32) -> Option<String> {
 pub fn enumerate_switchable_windows() -> Vec<SwitcherWindow> {
     let mut ctx = EnumCtx {
         self_pid: unsafe { GetCurrentProcessId() },
+        pid_fallback: None,
         out: Vec::new(),
     };
     unsafe {
@@ -596,9 +763,18 @@ mod tests {
     #[test]
     fn maps_common_exes_to_authentic_nothing_svgs() {
         assert_eq!(map_exe_to_svg("valorant-win64-shipping.exe"), "valorant");
+        assert_eq!(map_exe_to_svg("riotclientux.exe"), "riot");
         assert_eq!(map_exe_to_svg("whatsapp.exe"), "whatsapp");
         assert_eq!(map_exe_to_svg("brave.exe"), "browser");
         assert_eq!(map_exe_to_svg("photoshop.exe"), "photoshop");
         assert_eq!(map_exe_to_svg("windowsterminal.exe"), "terminal");
+        assert_eq!(map_exe_to_svg("code.exe"), "terminal");
+        assert_eq!(map_exe_to_svg("antigravity.exe"), "terminal");
+        assert_eq!(map_exe_to_svg("figcraft.exe"), "figma");
+        assert_eq!(map_exe_to_svg("unknown_custom_app.exe"), "monitor");
+        assert_eq!(
+            map_exe_and_title_to_svg("applicationframehost.exe", "WhatsApp"),
+            "whatsapp"
+        );
     }
 }

@@ -1,5 +1,10 @@
-//! Dedicated `Customize Nothing` Studio Tab (4 Icon Variants, Glass/Font/Lockscreen controls, & Atlas-Style RAM Optimizer).
+//! Dedicated `Customize Nothing` Studio & `Profil & RAM` Hardware Dashboard
+//! (Real PC Specs + Live RAM / Nothing OS Footprint + 4 Icon Variants + Glass/Font/Lockscreen + Atlas RAM Optimizer).
 
+use std::time::{Duration, Instant};
+
+use windows::core::HSTRING;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext5, ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -7,14 +12,75 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    REG_VALUE_TYPE,
+};
+use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::config::{
     AppConfig, FontMode, IconVariant, LockClockStyle, COLOR_NOTHING_RED, COLOR_WHATSAPP_GREEN,
 };
-use crate::gpu::{hex_color, FontPalette, FONT_MONO, FONT_SANS};
+use crate::gpu::{hex_color, FontPalette, FONT_MONO, FONT_NDOT, FONT_SANS};
 use crate::motion::Spring1D;
 use crate::optimizer::TweakId;
+
+#[repr(C)]
+struct MemoryStatusEx {
+    dw_length: u32,
+    dw_memory_load: u32,
+    ull_total_phys: u64,
+    ull_avail_phys: u64,
+    ull_total_page_file: u64,
+    ull_avail_page_file: u64,
+    ull_total_virtual: u64,
+    ull_avail_virtual: u64,
+    ull_avail_extended_virtual: u64,
+}
+
+#[repr(C)]
+struct ProcessMemoryCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    fn K32GetProcessMemoryInfo(
+        process: HANDLE,
+        ppsmem_counters: *mut ProcessMemoryCounters,
+        cb: u32,
+    ) -> i32;
+}
+
+#[derive(Debug, Clone)]
+pub struct PcSpecs {
+    pub cpu: String,
+    pub gpu: String,
+    pub os_version: String,
+    pub display: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LiveRamStats {
+    pub total_gb: f32,
+    pub used_gb: f32,
+    pub avail_gb: f32,
+    pub load_pct: u32,
+    pub app_ram_mb: f32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CustomizeAction {
@@ -26,14 +92,19 @@ pub enum CustomizeAction {
     ApplyAtlasTweaks,
     RestoreWindowsDefaults,
     ApplySingleTweak(TweakId),
+    OpenWidgetPicker,
+    ToggleDesktopWidgets,
 }
 
-const SIDEBAR_ITEMS: [&str; 4] = [
+const SIDEBAR_ITEMS: [&str; 5] = [
+    "Profil & RAM",
     "Gaya & Ikon",
     "Dock & Glass",
     "Font & Layar Kunci",
     "Optimizer Atlas",
 ];
+
+const RAM_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct CustomizeStudio {
@@ -47,6 +118,10 @@ pub struct CustomizeStudio {
     pub status_line: String,
     pub dragging_opacity: bool,
     pub hovered_zone: Option<u8>,
+    pub widgets_enabled: bool,
+    pub specs: PcSpecs,
+    pub ram: LiveRamStats,
+    last_ram_poll: Instant,
     screen_w: u32,
     screen_h: u32,
 }
@@ -64,6 +139,10 @@ impl CustomizeStudio {
             status_line: "Siap — perubahan langsung aktif & tersimpan otomatis.".to_string(),
             dragging_opacity: false,
             hovered_zone: None,
+            widgets_enabled: true,
+            specs: query_pc_specs(screen_w, screen_h),
+            ram: query_live_ram_stats(),
+            last_ram_poll: Instant::now(),
             screen_w,
             screen_h,
         }
@@ -71,7 +150,10 @@ impl CustomizeStudio {
 
     pub fn toggle(&mut self) {
         self.open = !self.open;
-        if !self.open {
+        if self.open {
+            self.ram = query_live_ram_stats();
+            self.last_ram_poll = Instant::now();
+        } else {
             self.dragging_opacity = false;
             self.hovered_zone = None;
         }
@@ -80,6 +162,8 @@ impl CustomizeStudio {
 
     pub fn open_panel(&mut self) {
         self.open = true;
+        self.ram = query_live_ram_stats();
+        self.last_ram_poll = Instant::now();
         self.anim.set_target(1.0);
     }
 
@@ -88,6 +172,21 @@ impl CustomizeStudio {
         self.dragging_opacity = false;
         self.hovered_zone = None;
         self.anim.set_target(0.0);
+    }
+
+    /// Refreshes live system RAM & Nothing OS footprint every ~2s ONLY while open on `Profil & RAM`.
+    /// Returns `true` when telemetry refreshed and needs a redraw.
+    pub fn refresh_live_ram_if_due(&mut self) -> bool {
+        if !self.open || self.active_section != 0 {
+            return false;
+        }
+        let now = Instant::now();
+        if now.duration_since(self.last_ram_poll) < RAM_REFRESH_INTERVAL {
+            return false;
+        }
+        self.last_ram_poll = now;
+        self.ram = query_live_ram_stats();
+        true
     }
 
     pub fn on_mouse_up(&mut self) {
@@ -112,7 +211,7 @@ impl CustomizeStudio {
         let cw = pw - 234.0;
         let pct = ((x - cx) / cw).clamp(0.0, 1.0);
         self.dock_opacity = 0.30 + pct * 0.65;
-        self.active_section = 1;
+        self.active_section = 2;
         self.status_line = format!("Transparansi Dock Glass: {:.0}%", self.dock_opacity * 100.0);
         CustomizeAction::SetDockOpacity(self.dock_opacity)
     }
@@ -128,7 +227,7 @@ impl CustomizeStudio {
         if x >= px + pw - 48.0 && y <= py + 44.0 {
             return Some(1); // close
         }
-        // Sidebar items (0..4 -> zone 10..14)
+        // Sidebar items (0..5 -> zone 10..14) + Widget quick actions (zone 70..71)
         if x >= px + 14.0 && x <= px + 182.0 {
             for i in 0..SIDEBAR_ITEMS.len() {
                 let iy = py + 108.0 + i as f32 * 40.0;
@@ -136,6 +235,15 @@ impl CustomizeStudio {
                     return Some(10 + i as u8);
                 }
             }
+            if y >= py + ph - 122.0 && y <= py + ph - 88.0 {
+                return Some(70); // + Tambah Widget
+            }
+            if y >= py + ph - 80.0 && y <= py + ph - 48.0 {
+                return Some(71); // Toggle Desktop Widgets
+            }
+        }
+        if self.active_section == 0 {
+            return None;
         }
         let cx = px + 210.0;
         let cw = pw - 234.0;
@@ -164,7 +272,7 @@ impl CustomizeStudio {
     pub fn on_mouse_move(&mut self, x: f32, y: f32) -> (bool, CustomizeAction) {
         let mut dirty = false;
         let mut act = CustomizeAction::None;
-        if self.dragging_opacity && self.open {
+        if self.dragging_opacity && self.open && self.active_section != 0 {
             act = self.apply_opacity_x(x);
             dirty = true;
         }
@@ -189,16 +297,39 @@ impl CustomizeStudio {
             self.close();
             return CustomizeAction::None;
         }
-        // Interactive Sidebar section selector
+        // Interactive Sidebar section selector + Desktop Widget quick controls
         if x >= px + 14.0 && x <= px + 182.0 {
             for i in 0..SIDEBAR_ITEMS.len() {
                 let iy = py + 108.0 + i as f32 * 40.0;
                 if y >= iy && y <= iy + 34.0 {
                     self.active_section = i;
+                    self.dragging_opacity = false;
+                    if i == 0 {
+                        self.ram = query_live_ram_stats();
+                        self.last_ram_poll = Instant::now();
+                    }
                     self.status_line = format!("Bagian aktif: {}.", SIDEBAR_ITEMS[i]);
                     return CustomizeAction::None;
                 }
             }
+            if y >= py + ph - 122.0 && y <= py + ph - 88.0 {
+                self.status_line = "Membuka pemilih Widget Desktop Nothing...".to_string();
+                return CustomizeAction::OpenWidgetPicker;
+            }
+            if y >= py + ph - 80.0 && y <= py + ph - 48.0 {
+                self.widgets_enabled = !self.widgets_enabled;
+                self.status_line = if self.widgets_enabled {
+                    "Widget Desktop diaktifkan.".to_string()
+                } else {
+                    "Widget Desktop disembunyikan.".to_string()
+                };
+                return CustomizeAction::ToggleDesktopWidgets;
+            }
+        }
+
+        // Profil & RAM tab is a read-only telemetry dashboard
+        if self.active_section == 0 {
+            return CustomizeAction::None;
         }
 
         let cx = px + 210.0;
@@ -212,7 +343,7 @@ impl CustomizeStudio {
                 2 => IconVariant::DarkGlass,
                 _ => IconVariant::ActiveRed,
             };
-            self.active_section = 0;
+            self.active_section = 1;
             self.icon_variant = var;
             self.status_line = format!("Variasi ikon diubah ke {var:?}.");
             return CustomizeAction::SetIconVariant(var);
@@ -224,7 +355,7 @@ impl CustomizeStudio {
         }
         // Row 3a: Font Mode toggle (y: py+232..py+268)
         if x >= cx && x <= cx + cw && y >= py + 232.0 && y <= py + 268.0 {
-            self.active_section = 2;
+            self.active_section = 3;
             self.font_mode = if x < cx + cw * 0.5 {
                 FontMode::EditorialSerif
             } else {
@@ -241,19 +372,21 @@ impl CustomizeStudio {
                 1 => LockClockStyle::DotMatrix,
                 _ => LockClockStyle::Micrographics,
             };
-            self.active_section = 2;
+            self.active_section = 3;
             self.lock_clock_style = style;
             self.status_line = format!("Jam Layar Kunci diubah ke {style:?}.");
             return CustomizeAction::SetLockClockStyle(style);
         }
         // Row 4: Atlas Optimizer Buttons (y: py+ph-98..py+ph-54)
         if x >= cx && x <= cx + cw && y >= py + ph - 98.0 && y <= py + ph - 54.0 {
-            self.active_section = 3;
+            self.active_section = 4;
             if x < cx + cw * 0.5 {
-                self.status_line = "Menerapkan Optimizer RAM Atlas-Style (backup otomatis)...".to_string();
+                self.status_line =
+                    "Menerapkan Optimizer RAM Atlas-Style (backup otomatis)...".to_string();
                 return CustomizeAction::ApplyAtlasTweaks;
             } else {
-                self.status_line = "Memulihkan pengaturan default Windows dari backup...".to_string();
+                self.status_line =
+                    "Memulihkan pengaturan default Windows dari backup...".to_string();
                 return CustomizeAction::RestoreWindowsDefaults;
             }
         }
@@ -269,20 +402,57 @@ impl CustomizeStudio {
         let py = py + (1.0 - alpha) * 16.0;
 
         unsafe {
-            let Ok(bg) = dc.CreateSolidColorBrush(&hex_color(0x09090C, 0.96 * alpha), None) else { return };
-            let Ok(sb_bg) = dc.CreateSolidColorBrush(&hex_color(0x0E0E12, alpha), None) else { return };
-            let Ok(card) = dc.CreateSolidColorBrush(&hex_color(0x15151A, alpha), None) else { return };
-            let Ok(card_hover) = dc.CreateSolidColorBrush(&hex_color(0x1F1F28, alpha), None) else { return };
-            let Ok(border) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.22 * alpha), None) else { return };
-            let Ok(hover_border) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.48 * alpha), None) else { return };
-            let Ok(white) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, alpha), None) else { return };
-            let Ok(black) = dc.CreateSolidColorBrush(&hex_color(0x000000, alpha), None) else { return };
-            let Ok(muted) = dc.CreateSolidColorBrush(&hex_color(0x9CA3AF, alpha), None) else { return };
-            let Ok(red) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, alpha), None) else { return };
-            let Ok(green) = dc.CreateSolidColorBrush(&hex_color(COLOR_WHATSAPP_GREEN, alpha), None) else { return };
+            let Ok(bg) = dc.CreateSolidColorBrush(&hex_color(0x09090C, 0.96 * alpha), None) else {
+                return;
+            };
+            let Ok(sb_bg) = dc.CreateSolidColorBrush(&hex_color(0x0E0E12, alpha), None) else {
+                return;
+            };
+            let Ok(card) = dc.CreateSolidColorBrush(&hex_color(0x15151A, alpha), None) else {
+                return;
+            };
+            let Ok(card_hover) = dc.CreateSolidColorBrush(&hex_color(0x1F1F28, alpha), None)
+            else {
+                return;
+            };
+            let Ok(border) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.22 * alpha), None)
+            else {
+                return;
+            };
+            let Ok(hover_border) =
+                dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.48 * alpha), None)
+            else {
+                return;
+            };
+            let Ok(white) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, alpha), None) else {
+                return;
+            };
+            let Ok(black) = dc.CreateSolidColorBrush(&hex_color(0x000000, alpha), None) else {
+                return;
+            };
+            let Ok(muted) = dc.CreateSolidColorBrush(&hex_color(0x9CA3AF, alpha), None) else {
+                return;
+            };
+            let Ok(dim) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.16 * alpha), None) else {
+                return;
+            };
+            let Ok(red) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, alpha), None)
+            else {
+                return;
+            };
+            let Ok(green) =
+                dc.CreateSolidColorBrush(&hex_color(COLOR_WHATSAPP_GREEN, alpha), None)
+            else {
+                return;
+            };
 
             let rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: px, top: py, right: px + pw, bottom: py + ph },
+                rect: D2D_RECT_F {
+                    left: px,
+                    top: py,
+                    right: px + pw,
+                    bottom: py + ph,
+                },
                 radiusX: 28.0,
                 radiusY: 28.0,
             };
@@ -291,7 +461,12 @@ impl CustomizeStudio {
 
             // Sidebar
             let sbr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: px + 1.0, top: py + 44.0, right: px + 194.0, bottom: py + ph - 1.0 },
+                rect: D2D_RECT_F {
+                    left: px + 1.0,
+                    top: py + 44.0,
+                    right: px + 194.0,
+                    bottom: py + ph - 1.0,
+                },
                 radiusX: 20.0,
                 radiusY: 20.0,
             };
@@ -300,25 +475,71 @@ impl CustomizeStudio {
             if let Ok(tfmt) = fonts.format(FONT_MONO, 10.5, true, false) {
                 let _ = tfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 let tb: Vec<u16> = "●  NOTHING (R)  ·  CUSTOMIZE STUDIO".encode_utf16().collect();
-                ID2D1RenderTarget::DrawText(dc, &tb, &tfmt, &D2D_RECT_F { left: px + 22.0, top: py + 10.0, right: px + pw - 60.0, bottom: py + 38.0 }, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &tb,
+                    &tfmt,
+                    &D2D_RECT_F {
+                        left: px + 22.0,
+                        top: py + 10.0,
+                        right: px + pw - 60.0,
+                        bottom: py + 38.0,
+                    },
+                    &white,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
             // Circular Close button
             let close_cx = px + pw - 24.0;
             let close_cy = py + 24.0;
             let close_hovered = self.hovered_zone == Some(1);
             dc.FillEllipse(
-                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: close_cx, y: close_cy }, radiusX: 12.0, radiusY: 12.0 },
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: close_cx,
+                        y: close_cy,
+                    },
+                    radiusX: 12.0,
+                    radiusY: 12.0,
+                },
                 if close_hovered { &red } else { &card },
             );
             if let Ok(clfmt) = fonts.format(FONT_MONO, 11.0, true, true) {
                 let cl: Vec<u16> = "×".encode_utf16().collect();
-                ID2D1RenderTarget::DrawText(dc, &cl, &clfmt, &D2D_RECT_F { left: close_cx - 12.0, top: close_cy - 12.0, right: close_cx + 12.0, bottom: close_cy + 12.0 }, if close_hovered { &white } else { &muted }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &cl,
+                    &clfmt,
+                    &D2D_RECT_F {
+                        left: close_cx - 12.0,
+                        top: close_cy - 12.0,
+                        right: close_cx + 12.0,
+                        bottom: close_cy + 12.0,
+                    },
+                    if close_hovered { &white } else { &muted },
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
 
             let disp_font = FontPalette::display_font(self.font_mode);
             if let Ok(sfmt) = fonts.format(disp_font, 24.0, false, false) {
-                let h: Vec<u16> = "Customize".encode_utf16().collect();
-                ID2D1RenderTarget::DrawText(dc, &h, &sfmt, &D2D_RECT_F { left: px + 20.0, top: py + 58.0, right: px + 186.0, bottom: py + 94.0 }, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                let h: Vec<u16> = "Setelan".encode_utf16().collect();
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &h,
+                    &sfmt,
+                    &D2D_RECT_F {
+                        left: px + 20.0,
+                        top: py + 58.0,
+                        right: px + 186.0,
+                        bottom: py + 94.0,
+                    },
+                    &white,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
 
             // Interactive Sidebar Tabs
@@ -329,7 +550,12 @@ impl CustomizeStudio {
                     let active = self.active_section == i;
                     let hovered = self.hovered_zone == Some(10 + i as u8);
                     let pill = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F { left: px + 14.0, top: iy, right: px + 182.0, bottom: iy + 34.0 },
+                        rect: D2D_RECT_F {
+                            left: px + 14.0,
+                            top: iy,
+                            right: px + 182.0,
+                            bottom: iy + 34.0,
+                        },
                         radiusX: 17.0,
                         radiusY: 17.0,
                     };
@@ -338,186 +564,994 @@ impl CustomizeStudio {
                     } else if hovered {
                         dc.FillRoundedRectangle(&pill, &card_hover);
                     }
-                    let label = if active { format!("●  {item}") } else { item.to_string() };
+                    let label = if active {
+                        format!("●  {item}")
+                    } else {
+                        item.to_string()
+                    };
                     let iu: Vec<u16> = label.encode_utf16().collect();
                     let br = if active {
                         &black
-                    } else if i == 3 {
+                    } else if i == 4 {
                         &red
                     } else if hovered {
                         &white
                     } else {
                         &muted
                     };
-                    ID2D1RenderTarget::DrawText(dc, &iu, &bfmt, &D2D_RECT_F { left: px + 26.0, top: iy, right: px + 178.0, bottom: iy + 34.0 }, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &iu,
+                        &bfmt,
+                        &D2D_RECT_F {
+                            left: px + 24.0,
+                            top: iy,
+                            right: px + 178.0,
+                            bottom: iy + 34.0,
+                        },
+                        br,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
                 }
+            }
+
+            // Sidebar Desktop Widgets quick buttons (`+ TAMBAH WIDGET` & `WIDGET: AKTIF/MATI`)
+            let wadd_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: px + 14.0,
+                    top: py + ph - 122.0,
+                    right: px + 182.0,
+                    bottom: py + ph - 88.0,
+                },
+                radiusX: 17.0,
+                radiusY: 17.0,
+            };
+            let wadd_hov = self.hovered_zone == Some(70);
+            dc.FillRoundedRectangle(&wadd_rr, &white);
+            if wadd_hov {
+                dc.DrawRoundedRectangle(&wadd_rr, &red, 1.8, None);
+            }
+            let wtog_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: px + 14.0,
+                    top: py + ph - 80.0,
+                    right: px + 182.0,
+                    bottom: py + ph - 48.0,
+                },
+                radiusX: 16.0,
+                radiusY: 16.0,
+            };
+            let wtog_hov = self.hovered_zone == Some(71);
+            dc.FillRoundedRectangle(&wtog_rr, if wtog_hov { &card_hover } else { &card });
+            dc.DrawRoundedRectangle(
+                &wtog_rr,
+                if self.widgets_enabled { &green } else if wtog_hov { &hover_border } else { &border },
+                1.1,
+                None,
+            );
+            if let Ok(wfmt) = fonts.format(FONT_MONO, 9.5, true, true) {
+                let add_u16: Vec<u16> = "+ TAMBAH WIDGET".encode_utf16().collect();
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &add_u16,
+                    &wfmt,
+                    &wadd_rr.rect,
+                    &black,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                let tog_lbl = if self.widgets_enabled {
+                    "WIDGET: AKTIF"
+                } else {
+                    "WIDGET: MATI"
+                };
+                let tog_u16: Vec<u16> = tog_lbl.encode_utf16().collect();
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &tog_u16,
+                    &wfmt,
+                    &wtog_rr.rect,
+                    if self.widgets_enabled { &green } else { &muted },
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+
+            // Sidebar footer build badge
+            if let Ok(ver_fmt) = fonts.format(FONT_MONO, 9.0, false, false) {
+                let v: Vec<u16> = "NOTHING OS 5.0  ·  NATIVE D2D".encode_utf16().collect();
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &v,
+                    &ver_fmt,
+                    &D2D_RECT_F {
+                        left: px + 18.0,
+                        top: py + ph - 32.0,
+                        right: px + 186.0,
+                        bottom: py + ph - 12.0,
+                    },
+                    &muted,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
 
             let cx = px + 210.0;
             let cw = pw - 234.0;
 
-            if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
-                let h1: Vec<u16> = "01 · VARIASI PAKET IKON NOTHING (LIVE)".encode_utf16().collect();
-                ID2D1RenderTarget::DrawText(dc, &h1, &hfmt, &D2D_RECT_F { left: cx, top: py + 54.0, right: cx + cw, bottom: py + 72.0 }, if self.active_section == 0 { &red } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-
-                let h2: Vec<u16> = format!("02 · TRANSPARANSI DOCK GLASS  ({:.0}%)", self.dock_opacity * 100.0).encode_utf16().collect();
-                ID2D1RenderTarget::DrawText(dc, &h2, &hfmt, &D2D_RECT_F { left: cx, top: py + 144.0, right: cx + cw, bottom: py + 162.0 }, if self.active_section == 1 { &red } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-
-                let h3: Vec<u16> = "03 · GAYA FONT SISTEM & JAM LAYAR KUNCI".encode_utf16().collect();
-                ID2D1RenderTarget::DrawText(dc, &h3, &hfmt, &D2D_RECT_F { left: cx, top: py + 210.0, right: cx + cw, bottom: py + 228.0 }, if self.active_section == 2 { &red } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-
-                let h4: Vec<u16> = "04 · OPTIMIZER RAM ALA ATLAS OS (100% REVERSIBLE)".encode_utf16().collect();
-                ID2D1RenderTarget::DrawText(dc, &h4, &hfmt, &D2D_RECT_F { left: cx, top: py + 328.0, right: cx + cw, bottom: py + 346.0 }, if self.active_section == 3 { &red } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-            }
-
-            // 4 Icon Variant Cards
-            let vw = (cw - 30.0) / 4.0;
-            let variants = [
-                (IconVariant::DarkMono, "Dark Mono"),
-                (IconVariant::LightInvert, "Light Invert"),
-                (IconVariant::DarkGlass, "Glass Dock"),
-                (IconVariant::ActiveRed, "Red Live"),
-            ];
-            let cfmt = fonts.format(FONT_SANS, 11.5, true, true).ok();
-            for (i, (var, lbl)) in variants.iter().enumerate() {
-                let vx = cx + i as f32 * (vw + 10.0);
-                let vr = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: vx, top: py + 76.0, right: vx + vw, bottom: py + 132.0 },
-                    radiusX: 16.0,
-                    radiusY: 16.0,
-                };
-                let active = self.icon_variant == *var;
-                let hovered = self.hovered_zone == Some(20 + i as u8);
-                dc.FillRoundedRectangle(&vr, if active { &white } else if hovered { &card_hover } else { &card });
-                dc.DrawRoundedRectangle(&vr, if active { &red } else if hovered { &hover_border } else { &border }, if active { 2.0 } else { 1.0 }, None);
-                if let Some(ref fmt) = cfmt {
-                    let lu: Vec<u16> = lbl.encode_utf16().collect();
-                    ID2D1RenderTarget::DrawText(dc, &lu, fmt, &vr.rect, if active { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            if self.active_section == 0 {
+                // Dedicated `Profil & RAM` Hardware + Live Memory Telemetry view
+                if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
+                    let h1: Vec<u16> = "01 · SPESIFIKASI PERANGKAT PC (REAL-TIME)".encode_utf16().collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &h1,
+                        &hfmt,
+                        &D2D_RECT_F {
+                            left: cx,
+                            top: py + 54.0,
+                            right: cx + cw,
+                            bottom: py + 72.0,
+                        },
+                        &red,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
                 }
-            }
 
-            // Dock Opacity Thick White Slider with Binary-Flip Clipped Label
-            let sl_tr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: cx, top: py + 166.0, right: cx + cw, bottom: py + 198.0 },
-                radiusX: 16.0,
-                radiusY: 16.0,
-            };
-            let sl_hovered = self.hovered_zone == Some(30) || self.dragging_opacity;
-            dc.FillRoundedRectangle(&sl_tr, if sl_hovered { &card_hover } else { &card });
-            let sl_lbl = format!("OPASITAS KACA  {:.0}%", self.dock_opacity * 100.0);
-            let sl_u16: Vec<u16> = sl_lbl.encode_utf16().collect();
-            let mfmt_center = fonts.format(FONT_MONO, 10.0, true, true).ok();
-            if let Some(ref fmt) = mfmt_center {
-                ID2D1RenderTarget::DrawText(dc, &sl_u16, fmt, &sl_tr.rect, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-            }
-            let norm = ((self.dock_opacity - 0.30) / 0.65).clamp(0.0, 1.0);
-            if norm > 0.01 {
-                let fill_w = norm * cw;
-                let clip_r = D2D_RECT_F { left: cx, top: py + 166.0, right: cx + fill_w, bottom: py + 198.0 };
-                dc.PushAxisAlignedClip(&clip_r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                let sl_fg = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: cx, top: py + 166.0, right: cx + fill_w.max(32.0), bottom: py + 198.0 },
+                // 2x2 Spec Bento Cards
+                let col_w = (cw - 12.0) * 0.5;
+                let spec_cards = [
+                    ("PROSESOR (CPU)", self.specs.cpu.as_str()),
+                    ("GRAFIS (GPU)", self.specs.gpu.as_str()),
+                    ("SISTEM OPERASI", self.specs.os_version.as_str()),
+                    ("LAYAR & THREAD", self.specs.display.as_str()),
+                ];
+                let lbl_fmt = fonts.format(FONT_MONO, 9.5, true, false).ok();
+                let val_fmt = fonts.format(FONT_SANS, 12.0, true, false).ok();
+                for (i, (label, val)) in spec_cards.iter().enumerate() {
+                    let col = (i % 2) as f32;
+                    let row = (i / 2) as f32;
+                    let sx = cx + col * (col_w + 12.0);
+                    let sy = py + 80.0 + row * 82.0;
+                    let sr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: sx,
+                            top: sy,
+                            right: sx + col_w,
+                            bottom: sy + 70.0,
+                        },
+                        radiusX: 18.0,
+                        radiusY: 18.0,
+                    };
+                    dc.FillRoundedRectangle(&sr, &card);
+                    dc.DrawRoundedRectangle(&sr, &border, 1.0, None);
+                    if let Some(ref fmt) = lbl_fmt {
+                        let lu: Vec<u16> = label.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &lu,
+                            fmt,
+                            &D2D_RECT_F {
+                                left: sx + 14.0,
+                                top: sy + 10.0,
+                                right: sx + col_w - 14.0,
+                                bottom: sy + 26.0,
+                            },
+                            &muted,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                    if let Some(ref fmt) = val_fmt {
+                        let vu: Vec<u16> = val.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &vu,
+                            fmt,
+                            &D2D_RECT_F {
+                                left: sx + 14.0,
+                                top: sy + 28.0,
+                                right: sx + col_w - 14.0,
+                                bottom: sy + 62.0,
+                            },
+                            &white,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                }
+
+                // Live System RAM Telemetry Card
+                if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
+                    let h2: Vec<u16> = "02 · PENGGUNAAN RAM SISTEM (LIVE · TIAP 2 DETIK)"
+                        .encode_utf16()
+                        .collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &h2,
+                        &hfmt,
+                        &D2D_RECT_F {
+                            left: cx,
+                            top: py + 258.0,
+                            right: cx + cw,
+                            bottom: py + 276.0,
+                        },
+                        &white,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+
+                let ram_card = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx,
+                        top: py + 284.0,
+                        right: cx + cw,
+                        bottom: py + 432.0,
+                    },
+                    radiusX: 20.0,
+                    radiusY: 20.0,
+                };
+                dc.FillRoundedRectangle(&ram_card, &card);
+                dc.DrawRoundedRectangle(&ram_card, &border, 1.1, None);
+
+                let (ram_summary, ram_avail_line) = format_ram_lines(&self.ram);
+                if let Ok(nfmt) = fonts.format(FONT_NDOT, 34.0, true, false) {
+                    let pct_u16: Vec<u16> = format!("{}%", self.ram.load_pct).encode_utf16().collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &pct_u16,
+                        &nfmt,
+                        &D2D_RECT_F {
+                            left: cx + 18.0,
+                            top: py + 298.0,
+                            right: cx + 160.0,
+                            bottom: py + 344.0,
+                        },
+                        if self.ram.load_pct >= 85 { &red } else { &white },
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+                if let Ok(rfmt) = fonts.format(FONT_SANS, 13.0, true, false) {
+                    let _ = rfmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    let su: Vec<u16> = ram_summary.encode_utf16().collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &su,
+                        &rfmt,
+                        &D2D_RECT_F {
+                            left: cx + 160.0,
+                            top: py + 302.0,
+                            right: cx + cw - 18.0,
+                            bottom: py + 324.0,
+                        },
+                        &white,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+                if let Ok(afmt) = fonts.format(FONT_MONO, 10.0, true, false) {
+                    let _ = afmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                    let au: Vec<u16> = ram_avail_line.encode_utf16().collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &au,
+                        &afmt,
+                        &D2D_RECT_F {
+                            left: cx + 160.0,
+                            top: py + 324.0,
+                            right: cx + cw - 18.0,
+                            bottom: py + 344.0,
+                        },
+                        &green,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+
+                // 28-segment Nothing LED Dot-Matrix RAM bar
+                let dots = 28usize;
+                let lit_cnt = ((self.ram.load_pct.min(100) as f32 / 100.0) * dots as f32).round() as usize;
+                let bar_left = cx + 22.0;
+                let bar_w = (cw - 44.0).max(160.0);
+                let step_x = bar_w / (dots - 1) as f32;
+                for i in 0..dots {
+                    let dx = bar_left + i as f32 * step_x;
+                    let brush = if lit_cnt == 0 {
+                        &dim
+                    } else if i + 1 == lit_cnt || (i < lit_cnt && self.ram.load_pct >= 85 && i >= (dots * 4 / 5)) {
+                        &red
+                    } else if i < lit_cnt {
+                        &white
+                    } else {
+                        &dim
+                    };
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: dx, y: py + 372.0 },
+                            radiusX: 4.0,
+                            radiusY: 4.0,
+                        },
+                        brush,
+                    );
+                }
+
+                if let Ok(mfmt) = fonts.format(FONT_MONO, 9.5, true, false) {
+                    let note: Vec<u16> = format!(
+                        "TERPAKAI {:.1} GB  ·  TERSEDIA {:.1} GB  ·  TOTAL {:.1} GB",
+                        self.ram.used_gb, self.ram.avail_gb, self.ram.total_gb
+                    )
+                    .encode_utf16()
+                    .collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &note,
+                        &mfmt,
+                        &D2D_RECT_F {
+                            left: cx + 18.0,
+                            top: py + 398.0,
+                            right: cx + cw - 18.0,
+                            bottom: py + 420.0,
+                        },
+                        &muted,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+
+                // Nothing OS Own RAM Footprint Card
+                let app_card = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx,
+                        top: py + 446.0,
+                        right: cx + cw,
+                        bottom: py + 528.0,
+                    },
+                    radiusX: 20.0,
+                    radiusY: 20.0,
+                };
+                dc.FillRoundedRectangle(&app_card, &card);
+                dc.DrawRoundedRectangle(&app_card, &border, 1.1, None);
+
+                if let Ok(lfmt) = fonts.format(FONT_MONO, 9.5, true, false) {
+                    let lbl: Vec<u16> = "JEJAK MEMORI NOTHING DESKTOP OS (PROSES INI)"
+                        .encode_utf16()
+                        .collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &lbl,
+                        &lfmt,
+                        &D2D_RECT_F {
+                            left: cx + 18.0,
+                            top: py + 460.0,
+                            right: cx + cw - 130.0,
+                            bottom: py + 478.0,
+                        },
+                        &muted,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+                if let Ok(nfmt) = fonts.format(FONT_NDOT, 24.0, true, false) {
+                    let foot: Vec<u16> = format_app_ram_mb(self.ram.app_ram_mb)
+                        .encode_utf16()
+                        .collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &foot,
+                        &nfmt,
+                        &D2D_RECT_F {
+                            left: cx + 18.0,
+                            top: py + 482.0,
+                            right: cx + cw - 130.0,
+                            bottom: py + 518.0,
+                        },
+                        &white,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+                let badge = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx + cw - 126.0,
+                        top: py + 474.0,
+                        right: cx + cw - 16.0,
+                        bottom: py + 502.0,
+                    },
+                    radiusX: 14.0,
+                    radiusY: 14.0,
+                };
+                dc.FillRoundedRectangle(&badge, &white);
+                if let Ok(bfmt) = fonts.format(FONT_MONO, 9.5, true, true) {
+                    let bt: Vec<u16> = "ULTRA-RINGAN".encode_utf16().collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &bt,
+                        &bfmt,
+                        &badge.rect,
+                        &black,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+            } else {
+                // Customize & Optimizer Controls (Sections 1..=4)
+                if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
+                    let h1: Vec<u16> = "01 · VARIASI PAKET IKON NOTHING (LIVE)".encode_utf16().collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &h1,
+                        &hfmt,
+                        &D2D_RECT_F {
+                            left: cx,
+                            top: py + 54.0,
+                            right: cx + cw,
+                            bottom: py + 72.0,
+                        },
+                        if self.active_section == 1 { &red } else { &white },
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+
+                    let h2: Vec<u16> = format!(
+                        "02 · TRANSPARANSI DOCK GLASS  ({:.0}%)",
+                        self.dock_opacity * 100.0
+                    )
+                    .encode_utf16()
+                    .collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &h2,
+                        &hfmt,
+                        &D2D_RECT_F {
+                            left: cx,
+                            top: py + 144.0,
+                            right: cx + cw,
+                            bottom: py + 162.0,
+                        },
+                        if self.active_section == 2 { &red } else { &white },
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+
+                    let h3: Vec<u16> = "03 · GAYA FONT SISTEM & JAM LAYAR KUNCI"
+                        .encode_utf16()
+                        .collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &h3,
+                        &hfmt,
+                        &D2D_RECT_F {
+                            left: cx,
+                            top: py + 210.0,
+                            right: cx + cw,
+                            bottom: py + 228.0,
+                        },
+                        if self.active_section == 3 { &red } else { &white },
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+
+                    let h4: Vec<u16> = "04 · OPTIMIZER RAM ALA ATLAS OS (100% REVERSIBLE)"
+                        .encode_utf16()
+                        .collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &h4,
+                        &hfmt,
+                        &D2D_RECT_F {
+                            left: cx,
+                            top: py + 328.0,
+                            right: cx + cw,
+                            bottom: py + 346.0,
+                        },
+                        if self.active_section == 4 { &red } else { &white },
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+
+                // 4 Icon Variant Cards
+                let vw = (cw - 30.0) / 4.0;
+                let variants = [
+                    (IconVariant::DarkMono, "Dark Mono"),
+                    (IconVariant::LightInvert, "Light Invert"),
+                    (IconVariant::DarkGlass, "Glass Dock"),
+                    (IconVariant::ActiveRed, "Red Live"),
+                ];
+                let cfmt = fonts.format(FONT_SANS, 11.5, true, true).ok();
+                for (i, (var, lbl)) in variants.iter().enumerate() {
+                    let vx = cx + i as f32 * (vw + 10.0);
+                    let vr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: vx,
+                            top: py + 76.0,
+                            right: vx + vw,
+                            bottom: py + 132.0,
+                        },
+                        radiusX: 16.0,
+                        radiusY: 16.0,
+                    };
+                    let active = self.icon_variant == *var;
+                    let hovered = self.hovered_zone == Some(20 + i as u8);
+                    dc.FillRoundedRectangle(
+                        &vr,
+                        if active {
+                            &white
+                        } else if hovered {
+                            &card_hover
+                        } else {
+                            &card
+                        },
+                    );
+                    dc.DrawRoundedRectangle(
+                        &vr,
+                        if active {
+                            &red
+                        } else if hovered {
+                            &hover_border
+                        } else {
+                            &border
+                        },
+                        if active { 2.0 } else { 1.0 },
+                        None,
+                    );
+                    if let Some(ref fmt) = cfmt {
+                        let lu: Vec<u16> = lbl.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &lu,
+                            fmt,
+                            &vr.rect,
+                            if active { &black } else { &white },
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                }
+
+                // Dock Opacity Thick White Slider with Binary-Flip Clipped Label
+                let sl_tr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx,
+                        top: py + 166.0,
+                        right: cx + cw,
+                        bottom: py + 198.0,
+                    },
                     radiusX: 16.0,
                     radiusY: 16.0,
                 };
-                dc.FillRoundedRectangle(&sl_fg, &white);
+                let sl_hovered = self.hovered_zone == Some(30) || self.dragging_opacity;
+                dc.FillRoundedRectangle(&sl_tr, if sl_hovered { &card_hover } else { &card });
+                let sl_lbl = format!("OPASITAS KACA  {:.0}%", self.dock_opacity * 100.0);
+                let sl_u16: Vec<u16> = sl_lbl.encode_utf16().collect();
+                let mfmt_center = fonts.format(FONT_MONO, 10.0, true, true).ok();
                 if let Some(ref fmt) = mfmt_center {
-                    ID2D1RenderTarget::DrawText(dc, &sl_u16, fmt, &sl_tr.rect, &black, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &sl_u16,
+                        fmt,
+                        &sl_tr.rect,
+                        &white,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
                 }
-                dc.PopAxisAlignedClip();
-            }
-            if sl_hovered {
-                dc.DrawRoundedRectangle(&sl_tr, &hover_border, 1.2, None);
-            }
+                let norm = ((self.dock_opacity - 0.30) / 0.65).clamp(0.0, 1.0);
+                if norm > 0.01 {
+                    let fill_w = norm * cw;
+                    let clip_r = D2D_RECT_F {
+                        left: cx,
+                        top: py + 166.0,
+                        right: cx + fill_w,
+                        bottom: py + 198.0,
+                    };
+                    dc.PushAxisAlignedClip(&clip_r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    let sl_fg = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: cx,
+                            top: py + 166.0,
+                            right: cx + fill_w.max(32.0),
+                            bottom: py + 198.0,
+                        },
+                        radiusX: 16.0,
+                        radiusY: 16.0,
+                    };
+                    dc.FillRoundedRectangle(&sl_fg, &white);
+                    if let Some(ref fmt) = mfmt_center {
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &sl_u16,
+                            fmt,
+                            &sl_tr.rect,
+                            &black,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                    dc.PopAxisAlignedClip();
+                }
+                if sl_hovered {
+                    dc.DrawRoundedRectangle(&sl_tr, &hover_border, 1.2, None);
+                }
 
-            // Font Mode 2 Cards (y: py+232..py+268)
-            let fw = (cw - 12.0) * 0.5;
-            for (i, (fm, lbl)) in [
-                (FontMode::EditorialSerif, "Newsreader Editorial"),
-                (FontMode::GeometricSans, "Geist Geometris"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let fx = cx + i as f32 * (fw + 12.0);
-                let fr = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: fx, top: py + 232.0, right: fx + fw, bottom: py + 268.0 },
-                    radiusX: 16.0,
-                    radiusY: 16.0,
+                // Font Mode 2 Cards (y: py+232..py+268)
+                let fw = (cw - 12.0) * 0.5;
+                for (i, (fm, lbl)) in [
+                    (FontMode::EditorialSerif, "Newsreader Editorial"),
+                    (FontMode::GeometricSans, "Geist Geometris"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let fx = cx + i as f32 * (fw + 12.0);
+                    let fr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: fx,
+                            top: py + 232.0,
+                            right: fx + fw,
+                            bottom: py + 268.0,
+                        },
+                        radiusX: 16.0,
+                        radiusY: 16.0,
+                    };
+                    let act = self.font_mode == *fm;
+                    let hovered = self.hovered_zone == Some(40 + i as u8);
+                    dc.FillRoundedRectangle(
+                        &fr,
+                        if act {
+                            &white
+                        } else if hovered {
+                            &card_hover
+                        } else {
+                            &card
+                        },
+                    );
+                    dc.DrawRoundedRectangle(
+                        &fr,
+                        if act {
+                            &red
+                        } else if hovered {
+                            &hover_border
+                        } else {
+                            &border
+                        },
+                        if act { 1.6 } else { 1.0 },
+                        None,
+                    );
+                    if let Some(ref fmt) = cfmt {
+                        let lu: Vec<u16> = lbl.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &lu,
+                            fmt,
+                            &fr.rect,
+                            if act { &black } else { &white },
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                }
+
+                // Lockscreen Clock Style 3 Cards (y: py+278..py+314)
+                let lw = (cw - 20.0) / 3.0;
+                for (i, (st, lbl)) in [
+                    (LockClockStyle::EditorialSerif, "Jam: Serif"),
+                    (LockClockStyle::DotMatrix, "Jam: Dot-Matrix"),
+                    (LockClockStyle::Micrographics, "Jam: Micrographics"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let lx = cx + i as f32 * (lw + 10.0);
+                    let lr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: lx,
+                            top: py + 278.0,
+                            right: lx + lw,
+                            bottom: py + 314.0,
+                        },
+                        radiusX: 16.0,
+                        radiusY: 16.0,
+                    };
+                    let act = self.lock_clock_style == *st;
+                    let hovered = self.hovered_zone == Some(50 + i as u8);
+                    dc.FillRoundedRectangle(
+                        &lr,
+                        if act {
+                            &white
+                        } else if hovered {
+                            &card_hover
+                        } else {
+                            &card
+                        },
+                    );
+                    dc.DrawRoundedRectangle(
+                        &lr,
+                        if act {
+                            &red
+                        } else if hovered {
+                            &hover_border
+                        } else {
+                            &border
+                        },
+                        if act { 1.6 } else { 1.0 },
+                        None,
+                    );
+                    if let Some(ref fmt) = mfmt_center {
+                        let lu: Vec<u16> = lbl.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &lu,
+                            fmt,
+                            &lr.rect,
+                            if act { &black } else { &white },
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                }
+
+                // Atlas Optimizer Summary + Apply / Restore Buttons
+                if let Ok(sfmt) = fonts.format(FONT_SANS, 11.5, false, false) {
+                    let info: Vec<u16> = "Matikan Windows Widgets/WebView2, Copilot & Background Apps secara aman\ndengan backup otomatis di %APPDATA%\\NothingDesktopOS\\optimizer-backup.json.".encode_utf16().collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &info,
+                        &sfmt,
+                        &D2D_RECT_F {
+                            left: cx,
+                            top: py + 354.0,
+                            right: cx + cw,
+                            bottom: py + 412.0,
+                        },
+                        &muted,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+                let bw = (cw - 12.0) * 0.5;
+                let b1 = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx,
+                        top: py + ph - 98.0,
+                        right: cx + bw,
+                        bottom: py + ph - 54.0,
+                    },
+                    radiusX: 22.0,
+                    radiusY: 22.0,
                 };
-                let act = self.font_mode == *fm;
-                let hovered = self.hovered_zone == Some(40 + i as u8);
-                dc.FillRoundedRectangle(&fr, if act { &white } else if hovered { &card_hover } else { &card });
-                dc.DrawRoundedRectangle(&fr, if act { &red } else if hovered { &hover_border } else { &border }, if act { 1.6 } else { 1.0 }, None);
-                if let Some(ref fmt) = cfmt {
-                    let lu: Vec<u16> = lbl.encode_utf16().collect();
-                    ID2D1RenderTarget::DrawText(dc, &lu, fmt, &fr.rect, if act { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-                }
-            }
-
-            // Lockscreen Clock Style 3 Cards (y: py+278..py+314)
-            let lw = (cw - 20.0) / 3.0;
-            for (i, (st, lbl)) in [
-                (LockClockStyle::EditorialSerif, "Jam: Serif"),
-                (LockClockStyle::DotMatrix, "Jam: Dot-Matrix"),
-                (LockClockStyle::Micrographics, "Jam: Micrographics"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let lx = cx + i as f32 * (lw + 10.0);
-                let lr = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: lx, top: py + 278.0, right: lx + lw, bottom: py + 314.0 },
-                    radiusX: 16.0,
-                    radiusY: 16.0,
+                let b2 = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx + bw + 12.0,
+                        top: py + ph - 98.0,
+                        right: cx + cw,
+                        bottom: py + ph - 54.0,
+                    },
+                    radiusX: 22.0,
+                    radiusY: 22.0,
                 };
-                let act = self.lock_clock_style == *st;
-                let hovered = self.hovered_zone == Some(50 + i as u8);
-                dc.FillRoundedRectangle(&lr, if act { &white } else if hovered { &card_hover } else { &card });
-                dc.DrawRoundedRectangle(&lr, if act { &red } else if hovered { &hover_border } else { &border }, if act { 1.6 } else { 1.0 }, None);
-                if let Some(ref fmt) = mfmt_center {
-                    let lu: Vec<u16> = lbl.encode_utf16().collect();
-                    ID2D1RenderTarget::DrawText(dc, &lu, fmt, &lr.rect, if act { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                let b1_hov = self.hovered_zone == Some(60);
+                let b2_hov = self.hovered_zone == Some(61);
+                dc.FillRoundedRectangle(&b1, &white);
+                if b1_hov {
+                    dc.DrawRoundedRectangle(&b1, &red, 2.0, None);
                 }
-            }
-
-            // Atlas Optimizer Summary + Apply / Restore Buttons
-            if let Ok(sfmt) = fonts.format(FONT_SANS, 11.5, false, false) {
-                let info: Vec<u16> = "Matikan Windows Widgets/WebView2, Copilot & Background Apps secara aman\ndengan backup otomatis di %APPDATA%\\NothingDesktopOS\\optimizer-backup.json.".encode_utf16().collect();
-                ID2D1RenderTarget::DrawText(dc, &info, &sfmt, &D2D_RECT_F { left: cx, top: py + 354.0, right: cx + cw, bottom: py + 412.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-            }
-            let bw = (cw - 12.0) * 0.5;
-            let b1 = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: cx, top: py + ph - 98.0, right: cx + bw, bottom: py + ph - 54.0 },
-                radiusX: 22.0,
-                radiusY: 22.0,
-            };
-            let b2 = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: cx + bw + 12.0, top: py + ph - 98.0, right: cx + cw, bottom: py + ph - 54.0 },
-                radiusX: 22.0,
-                radiusY: 22.0,
-            };
-            let b1_hov = self.hovered_zone == Some(60);
-            let b2_hov = self.hovered_zone == Some(61);
-            dc.FillRoundedRectangle(&b1, &white);
-            if b1_hov {
-                dc.DrawRoundedRectangle(&b1, &red, 2.0, None);
-            }
-            dc.FillRoundedRectangle(&b2, if b2_hov { &red } else { &card });
-            dc.DrawRoundedRectangle(&b2, &red, 1.3, None);
-            if let Ok(bfmt) = fonts.format(FONT_MONO, 10.5, true, true) {
-                let t1: Vec<u16> = "TERAPKAN OPTIMIZER RAM".encode_utf16().collect();
-                let t2: Vec<u16> = "PULIHKAN DEFAULT WINDOWS".encode_utf16().collect();
-                ID2D1RenderTarget::DrawText(dc, &t1, &bfmt, &b1.rect, &black, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-                ID2D1RenderTarget::DrawText(dc, &t2, &bfmt, &b2.rect, if b2_hov { &white } else { &red }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                dc.FillRoundedRectangle(&b2, if b2_hov { &red } else { &card });
+                dc.DrawRoundedRectangle(&b2, &red, 1.3, None);
+                if let Ok(bfmt) = fonts.format(FONT_MONO, 10.5, true, true) {
+                    let t1: Vec<u16> = "TERAPKAN OPTIMIZER RAM".encode_utf16().collect();
+                    let t2: Vec<u16> = "PULIHKAN DEFAULT WINDOWS".encode_utf16().collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &t1,
+                        &bfmt,
+                        &b1.rect,
+                        &black,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &t2,
+                        &bfmt,
+                        &b2.rect,
+                        if b2_hov { &white } else { &red },
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
             }
 
             if let Ok(mfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
                 let st: Vec<u16> = self.status_line.encode_utf16().collect();
-                ID2D1RenderTarget::DrawText(dc, &st, &mfmt, &D2D_RECT_F { left: cx, top: py + ph - 40.0, right: cx + cw, bottom: py + ph - 16.0 }, &green, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &st,
+                    &mfmt,
+                    &D2D_RECT_F {
+                        left: cx,
+                        top: py + ph - 40.0,
+                        right: cx + cw,
+                        bottom: py + ph - 16.0,
+                    },
+                    &green,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
         }
     }
+}
+
+fn read_hklm_string(subkey: &str, value_name: &str) -> Option<String> {
+    let sk = HSTRING::from(subkey);
+    let vn = HSTRING::from(value_name);
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, &sk, 0, KEY_READ, &mut hkey).is_err() {
+            return None;
+        }
+        let mut rtype = REG_VALUE_TYPE::default();
+        let mut size = 0u32;
+        let ok = RegQueryValueExW(hkey, &vn, None, Some(&mut rtype), None, Some(&mut size)).is_ok();
+        let out = if ok && size >= 2 && size < 4096 {
+            let mut buf = vec![0u8; size as usize];
+            if RegQueryValueExW(
+                hkey,
+                &vn,
+                None,
+                Some(&mut rtype),
+                Some(buf.as_mut_ptr()),
+                Some(&mut size),
+            )
+            .is_ok()
+            {
+                let u16s: Vec<u16> = buf
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .take_while(|&w| w != 0)
+                    .collect();
+                let s = String::from_utf16_lossy(&u16s).trim().to_string();
+                if s.is_empty() { None } else { Some(s) }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = RegCloseKey(hkey);
+        out
+    }
+}
+
+fn query_gpu_name() -> String {
+    unsafe {
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            let mut fallback: Option<String> = None;
+            let mut idx = 0u32;
+            while let Ok(adapter) = factory.EnumAdapters1(idx) {
+                idx += 1;
+                if let Ok(desc) = adapter.GetDesc1() {
+                    let nul = desc
+                        .Description
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(desc.Description.len());
+                    let name = String::from_utf16_lossy(&desc.Description[..nul])
+                        .trim()
+                        .to_string();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let is_sw = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
+                    if !is_sw {
+                        return name;
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(name);
+                    }
+                }
+            }
+            if let Some(fb) = fallback {
+                return fb;
+            }
+        }
+    }
+    read_hklm_string(
+        r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0000",
+        "DriverDesc",
+    )
+    .unwrap_or_else(|| "Direct3D 11 GPU".to_string())
+}
+
+fn query_os_version() -> String {
+    let subkey = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let build_str = read_hklm_string(subkey, "CurrentBuildNumber").unwrap_or_default();
+    let build_num: u32 = build_str.parse().unwrap_or(0);
+    let mut product = read_hklm_string(subkey, "ProductName")
+        .unwrap_or_else(|| "Windows".to_string());
+    if build_num >= 22000 && product.contains("Windows 10") {
+        product = product.replace("Windows 10", "Windows 11");
+    }
+    let display_ver = read_hklm_string(subkey, "DisplayVersion").unwrap_or_default();
+    match (display_ver.is_empty(), build_str.is_empty()) {
+        (false, false) => format!("{product} {display_ver} (Build {build_str})"),
+        (true, false) => format!("{product} (Build {build_str})"),
+        _ => product,
+    }
+}
+
+pub fn query_pc_specs(screen_w: u32, screen_h: u32) -> PcSpecs {
+    let cpu = read_hklm_string(
+        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+        "ProcessorNameString",
+    )
+    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+    .unwrap_or_else(|| "x86_64 Processor".to_string());
+    let gpu = query_gpu_name();
+    let os_version = query_os_version();
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let display = format!("{screen_w} × {screen_h} px  ·  {threads} Threads");
+    PcSpecs {
+        cpu,
+        gpu,
+        os_version,
+        display,
+    }
+}
+
+pub fn query_live_ram_stats() -> LiveRamStats {
+    let mut total_gb = 0.0_f32;
+    let mut avail_gb = 0.0_f32;
+    let mut used_gb = 0.0_f32;
+    let mut load_pct = 0u32;
+    let mut app_ram_mb = 0.0_f32;
+
+    unsafe {
+        let mut ms: MemoryStatusEx = std::mem::zeroed();
+        ms.dw_length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        if GlobalMemoryStatusEx(&mut ms) != 0 && ms.ull_total_phys > 0 {
+            const BYTES_PER_GB: f64 = 1024.0 * 1024.0 * 1024.0;
+            let total = ms.ull_total_phys as f64 / BYTES_PER_GB;
+            let avail = ms.ull_avail_phys as f64 / BYTES_PER_GB;
+            let used = (total - avail).max(0.0);
+            total_gb = total as f32;
+            avail_gb = avail as f32;
+            used_gb = used as f32;
+            load_pct = ms.dw_memory_load.min(100);
+        }
+
+        let mut pmc: ProcessMemoryCounters = std::mem::zeroed();
+        pmc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        if K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) != 0 {
+            app_ram_mb = (pmc.working_set_size as f64 / (1024.0 * 1024.0)) as f32;
+        }
+    }
+
+    LiveRamStats {
+        total_gb,
+        used_gb,
+        avail_gb,
+        load_pct,
+        app_ram_mb,
+    }
+}
+
+pub fn format_ram_lines(ram: &LiveRamStats) -> (String, String) {
+    (
+        format!("{:.1} GB / {:.1} GB TERPAKAI", ram.used_gb, ram.total_gb),
+        format!("TERSEDIA {:.1} GB", ram.avail_gb),
+    )
+}
+
+pub fn format_app_ram_mb(mb: f32) -> String {
+    format!("NOTHING OS RAM: {:.1} MB", mb.max(0.0))
 }
 
 #[cfg(test)]
@@ -525,17 +1559,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn customize_studio_switches_lock_clock_sidebar_and_drags_opacity() {
+    fn memory_ffi_structs_match_win64_abi_and_read_live_ram() {
+        assert_eq!(std::mem::size_of::<MemoryStatusEx>(), 64);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<ProcessMemoryCounters>(), 72);
+
+        let ram = query_live_ram_stats();
+        assert!(ram.total_gb > 0.5, "expected real system RAM > 0.5 GB");
+        assert!(ram.app_ram_mb > 0.5, "expected non-zero process working set MB");
+
+        let (summary, avail) = format_ram_lines(&LiveRamStats {
+            total_gb: 16.0,
+            used_gb: 7.4,
+            avail_gb: 8.6,
+            load_pct: 46,
+            app_ram_mb: 24.5,
+        });
+        assert_eq!(summary, "7.4 GB / 16.0 GB TERPAKAI");
+        assert_eq!(avail, "TERSEDIA 8.6 GB");
+        assert_eq!(format_app_ram_mb(24.5), "NOTHING OS RAM: 24.5 MB");
+    }
+
+    #[test]
+    fn customize_studio_switches_profile_and_customize_tabs_cleanly() {
         let cfg = AppConfig::default();
         let mut studio = CustomizeStudio::new(1920, 1080, &cfg);
         studio.open_panel();
+        // Opens on `Profil & RAM` (section 0) with populated real specs
+        assert_eq!(studio.active_section, 0);
+        assert!(!studio.specs.cpu.is_empty());
+        assert!(!studio.specs.gpu.is_empty());
+
         let (px, py, pw, _) = studio.panel_rect();
         let cx = px + 210.0;
         let cw = pw - 234.0;
 
-        // Sidebar item 2 click selects section 2
-        let _ = studio.hit_test_click(px + 60.0, py + 108.0 + 2.0 * 40.0 + 16.0);
-        assert_eq!(studio.active_section, 2);
+        // Clicking inside content area on Profil & RAM does not trigger Customize controls
+        assert_eq!(
+            studio.hit_test_click(cx + cw * 0.5, py + 180.0),
+            CustomizeAction::None
+        );
+
+        // Sidebar item 3 (`Font & Layar Kunci`) switches to Customize controls
+        let _ = studio.hit_test_click(px + 60.0, py + 108.0 + 3.0 * 40.0 + 16.0);
+        assert_eq!(studio.active_section, 3);
 
         // Lockscreen clock style middle button selects DotMatrix
         assert_eq!(
@@ -553,5 +1620,21 @@ mod tests {
         assert!(matches!(drag_act, CustomizeAction::SetDockOpacity(v) if v > 0.85));
         studio.on_mouse_up();
         assert!(!studio.dragging_opacity);
+
+        // Switching back to `Profil & RAM` (item 0) works cleanly
+        let _ = studio.hit_test_click(px + 60.0, py + 108.0 + 16.0);
+        assert_eq!(studio.active_section, 0);
+
+        // Sidebar Desktop Widgets buttons (`+ TAMBAH WIDGET` & `WIDGET: AKTIF/MATI`)
+        let (_, _, _, ph) = studio.panel_rect();
+        assert_eq!(
+            studio.hit_test_click(px + 80.0, py + ph - 104.0),
+            CustomizeAction::OpenWidgetPicker
+        );
+        assert_eq!(
+            studio.hit_test_click(px + 80.0, py + ph - 64.0),
+            CustomizeAction::ToggleDesktopWidgets
+        );
+        assert!(!studio.widgets_enabled);
     }
 }

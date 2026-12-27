@@ -552,6 +552,7 @@ pub struct OverlaySurface {
     hwnd: HWND,
     width: u32,
     height: u32,
+    click_through: bool,
     swapchain: IDXGISwapChain1,
     d2d_dc: ID2D1DeviceContext5,
     dcomp_device: IDCompositionDevice,
@@ -656,6 +657,7 @@ impl OverlaySurface {
             hwnd,
             width: w,
             height: h,
+            click_through,
             swapchain,
             d2d_dc,
             dcomp_device: gpu.dcomp_device.clone(),
@@ -681,6 +683,10 @@ impl OverlaySurface {
     }
 
     pub fn set_click_through(&mut self, click_through: bool) {
+        if self.click_through == click_through {
+            return;
+        }
+        self.click_through = click_through;
         unsafe {
             let cur = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let transparent = WS_EX_TRANSPARENT.0 as isize;

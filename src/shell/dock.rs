@@ -14,7 +14,9 @@ use crate::config::{
 };
 use crate::gpu::{hex_color, rgba_f, FontPalette, SvgIconCache, FONT_SANS};
 use crate::motion::{dock_magnification_scale, Spring1D};
-use crate::shell::alt_tab::{pretty_app_name, SwitcherWindow};
+use crate::shell::alt_tab::{
+    classify_window_dedup_key, pretty_app_name_with_title, SwitcherWindow,
+};
 use crate::shell::thumb::WindowThumbnailCache;
 
 const BASE_ICON_DIAM: f32 = 48.0;
@@ -129,7 +131,7 @@ impl DarkGlassDock {
     /// currently open non-pinned apps to the right side of the Dock (just like macOS).
     pub fn sync_open_windows(&mut self, open_windows: &[SwitcherWindow]) -> bool {
         let mut changed = false;
-        let mut matched_exes: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut matched_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         // 1) Update pinned items
         for item in &mut self.items {
@@ -137,20 +139,24 @@ impl DarkGlassDock {
                 continue;
             }
             let found = open_windows.iter().find(|w| {
-                matches_running_app(
+                matches_running_window(
                     &item.app.id,
                     &item.app.label,
                     &item.app.target,
-                    &[w.exe_name.to_lowercase()],
+                    &w.exe_name,
+                    &w.title,
                 )
             });
             let new_running = found.is_some();
             let new_hwnd = found.map(|w| w.hwnd_raw).unwrap_or(0);
             let new_title = found.map(|w| w.title.clone()).unwrap_or_default();
             if let Some(w) = found {
-                matched_exes.insert(w.exe_name.to_lowercase());
+                matched_keys.insert(classify_window_dedup_key(&w.exe_name, &w.title));
             }
-            if item.running != new_running || item.running_hwnd != new_hwnd {
+            if item.running != new_running
+                || item.running_hwnd != new_hwnd
+                || item.running_title != new_title
+            {
                 item.running = new_running;
                 item.running_hwnd = new_hwnd;
                 item.running_title = new_title;
@@ -158,35 +164,42 @@ impl DarkGlassDock {
             }
         }
 
-        // 2) Collect unique open non-pinned apps (up to 6)
-        let mut wanted_dyn: Vec<&SwitcherWindow> = Vec::new();
+        // 2) Collect unique open non-pinned apps (up to 6), separating UWP apps cleanly
+        let mut wanted_dyn: Vec<(String, &SwitcherWindow)> = Vec::new();
         for w in open_windows {
-            let ex = w.exe_name.to_lowercase();
-            if matched_exes.contains(&ex) {
+            let key = classify_window_dedup_key(&w.exe_name, &w.title);
+            if key.is_empty() || matched_keys.contains(&key) {
                 continue;
             }
-            matched_exes.insert(ex);
-            wanted_dyn.push(w);
+            matched_keys.insert(key.clone());
+            wanted_dyn.push((key, w));
             if wanted_dyn.len() >= 6 {
                 break;
             }
         }
 
-        let old_dyn_hwnds: Vec<isize> = self
+        let old_dyn_sig: Vec<(isize, &str, &str)> = self
             .items
             .iter()
             .filter(|i| i.is_dynamic)
-            .map(|i| i.running_hwnd)
+            .map(|i| (i.running_hwnd, i.app.icon_svg.as_str(), i.running_title.as_str()))
             .collect();
-        let new_dyn_hwnds: Vec<isize> = wanted_dyn.iter().map(|w| w.hwnd_raw).collect();
+        let new_dyn_sig: Vec<(isize, String, &str)> = wanted_dyn
+            .iter()
+            .map(|(_, w)| (w.hwnd_raw, format!("{}.svg", w.icon_svg), w.title.as_str()))
+            .collect();
+        let dyn_changed = old_dyn_sig.len() != new_dyn_sig.len()
+            || old_dyn_sig.iter().zip(new_dyn_sig.iter()).any(|(a, b)| {
+                a.0 != b.0 || a.1 != b.1.as_str() || a.2 != b.2
+            });
 
-        if old_dyn_hwnds != new_dyn_hwnds {
+        if dyn_changed {
             self.items.retain(|i| !i.is_dynamic);
-            for w in wanted_dyn {
-                let label = pretty_app_name(&w.exe_name);
+            for (key, w) in wanted_dyn {
+                let label = pretty_app_name_with_title(&w.exe_name, &w.title);
                 self.items.push(DockItemState {
                     app: PinnedApp {
-                        id: format!("open-{}", w.exe_name.to_lowercase()),
+                        id: format!("open-{key}"),
                         label,
                         icon_svg: format!("{}.svg", w.icon_svg),
                         target: w.exe_name.clone(),
@@ -211,11 +224,11 @@ impl DarkGlassDock {
     /// Updates each dock item's `running` dot state from active window executable names.
     /// Returns `true` if any running indicator changed.
     pub fn update_running_apps(&mut self, running_exes: &[String]) -> bool {
-        let lowered: Vec<String> = running_exes.iter().map(|s| s.to_lowercase()).collect();
         let mut changed = false;
         for item in &mut self.items {
-            let is_running =
-                matches_running_app(&item.app.id, &item.app.label, &item.app.target, &lowered);
+            let is_running = running_exes.iter().any(|exe| {
+                matches_running_window(&item.app.id, &item.app.label, &item.app.target, exe, "")
+            });
             if item.running != is_running {
                 item.running = is_running;
                 changed = true;
@@ -311,10 +324,16 @@ impl DarkGlassDock {
         for (i, (cx, cy, diam)) in layout.into_iter().enumerate() {
             let half = diam * 0.55;
             if x >= cx - half && x <= cx + half && y >= cy - half && y <= cy + half {
-                if self.items[i].is_dynamic && self.items[i].running_hwnd != 0 {
-                    return DockAction::FocusWindow(self.items[i].running_hwnd);
+                let item = &self.items[i];
+                let target_l = item.app.target.trim().to_lowercase();
+                let is_native = matches!(
+                    target_l.as_str(),
+                    "explorer.exe" | "files" | "calc.exe" | "calculator" | "notepad.exe" | "notes"
+                ) || target_l.starts_with("nothing:");
+                if item.running && item.running_hwnd != 0 && !is_native {
+                    return DockAction::FocusWindow(item.running_hwnd);
                 }
-                return DockAction::LaunchApp(self.items[i].app.target.clone());
+                return DockAction::LaunchApp(item.app.target.clone());
             }
         }
 
@@ -737,60 +756,161 @@ pub fn load_taskbar_pinned_apps() -> Vec<PinnedApp> {
     load_taskbar_pinned_apps_from(&dir)
 }
 
-fn matches_running_app(
+fn matches_running_window(
     id: &str,
     label: &str,
     target: &str,
-    running_exes_lower: &[String],
+    exe_raw: &str,
+    title_raw: &str,
 ) -> bool {
+    let exe = exe_raw.trim().to_lowercase();
+    if exe.is_empty() || exe == "app.exe" {
+        return false;
+    }
     let id_l = id.to_lowercase();
     let label_l = label.to_lowercase();
     let target_l = target.to_lowercase();
-    running_exes_lower.iter().any(|exe| {
-        if !target_l.is_empty() && target_l.ends_with(".exe") && exe == &target_l {
+    let title_l = title_raw.to_lowercase();
+
+    // Direct .exe target match (e.g. target="brave.exe" vs exe="brave.exe")
+    if target_l.ends_with(".exe") {
+        let target_base = target_l.rsplit(['\\', '/']).next().unwrap_or(&target_l);
+        if exe == target_base {
             return true;
         }
-        match id_l.as_str() {
-            "files" => exe.contains("explorer"),
-            "browser" => {
-                exe.contains("brave")
-                    || exe.contains("msedge")
-                    || exe.contains("chrome")
-                    || exe.contains("firefox")
-            }
-            "terminal" => {
-                exe.contains("windowsterminal")
-                    || exe == "wt.exe"
-                    || exe.contains("powershell")
-                    || exe.contains("cmd.exe")
-            }
-            "notes" => exe.contains("notepad"),
-            "music" => exe.contains("spotify") || exe.contains("music"),
-            "gallery" => exe.contains("photos"),
-            "calendar" => exe.contains("outlook") || exe.contains("calendar"),
-            "whatsapp" => exe.contains("whatsapp"),
-            "discord" => exe.contains("discord"),
-            "settings" => exe.contains("systemsettings"),
-            _ => {
-                let exe_stem = exe.strip_suffix(".exe").unwrap_or(exe);
-                if label_l.contains("photoshop") {
-                    exe.contains("photoshop")
-                } else if label_l.contains("valorant") {
-                    exe.contains("valorant")
-                } else if label_l.contains("brave") {
-                    exe.contains("brave")
-                } else if label_l.contains("steam") {
-                    exe.contains("steam")
-                } else if label_l.contains("file explorer") {
-                    exe.contains("explorer")
-                } else {
-                    !exe_stem.is_empty()
-                        && exe_stem.len() >= 3
-                        && (label_l.contains(exe_stem) || id_l.contains(exe_stem))
-                }
-            }
+    }
+
+    // UWP ApplicationFrameHost.exe matching by real window title
+    if exe == "applicationframehost.exe" {
+        if label_l.contains("whatsapp") || id_l == "whatsapp" {
+            return title_l.contains("whatsapp");
         }
-    })
+        if label_l.contains("photo") || id_l == "gallery" {
+            return title_l.contains("photo") || title_l.contains("foto");
+        }
+        if label_l.contains("setting") || id_l == "settings" {
+            return title_l.contains("setting") || title_l.contains("setelan");
+        }
+        if label_l.contains("store") {
+            return title_l.contains("store");
+        }
+        if label_l.contains("calc") || id_l == "calculator" {
+            return title_l.contains("calc") || title_l.contains("kalkulator");
+        }
+        return false;
+    }
+
+    // Strict canonical matching for pinned & well-known apps (zero cross-browser or substring hijacking!)
+    if id_l == "files" || label_l.contains("file explorer") || label_l == "explorer" {
+        return exe == "explorer.exe";
+    }
+    if label_l.contains("brave") {
+        return exe == "brave.exe";
+    }
+    if label_l.contains("chrome") {
+        return exe == "chrome.exe";
+    }
+    if label_l.contains("firefox") {
+        return exe == "firefox.exe";
+    }
+    if label_l.contains("edge") {
+        return exe == "msedge.exe";
+    }
+    if id_l == "browser" {
+        return matches!(exe.as_str(), "brave.exe" | "msedge.exe" | "chrome.exe" | "firefox.exe");
+    }
+    if id_l == "terminal" || label_l.contains("terminal") {
+        return matches!(exe.as_str(), "windowsterminal.exe" | "wt.exe" | "cmd.exe");
+    }
+    if label_l.contains("powershell") {
+        return exe == "powershell.exe" || exe == "pwsh.exe";
+    }
+    if label_l.contains("visual studio code") || label_l == "vs code" {
+        return exe == "code.exe" || exe.contains("code - insiders");
+    }
+    if label_l.contains("antigravity") {
+        return exe.contains("antigravity");
+    }
+    if label_l.contains("figcraft") {
+        return exe.contains("figcraft");
+    }
+    if label_l.contains("figma") {
+        return exe.contains("figma");
+    }
+    if label_l.contains("photoshop") {
+        return exe.contains("photoshop");
+    }
+    if label_l.contains("premiere") {
+        return exe.contains("premiere");
+    }
+    if label_l.contains("after effects") || label_l.contains("afterfx") {
+        return exe.contains("afterfx");
+    }
+    if label_l.contains("illustrator") {
+        return exe.contains("illustrator");
+    }
+    if label_l.contains("lightroom") {
+        return exe.contains("lightroom");
+    }
+    if label_l.contains("creative cloud") {
+        return exe.contains("creative cloud");
+    }
+    if label_l.contains("blender") {
+        return exe.contains("blender");
+    }
+    if label_l.contains("cinema 4d") || label_l.contains("cinema4d") {
+        return exe.contains("cinema 4d") || exe.contains("cinema4d");
+    }
+    if label_l.contains("valorant") {
+        return exe.contains("valorant");
+    }
+    if label_l.contains("riot") {
+        return exe.contains("riotclient");
+    }
+    if label_l.contains("steam") {
+        return exe == "steam.exe";
+    }
+    if id_l == "whatsapp" || label_l.contains("whatsapp") {
+        return exe.contains("whatsapp");
+    }
+    if id_l == "discord" || label_l.contains("discord") {
+        return exe.contains("discord");
+    }
+    if id_l == "music" || label_l.contains("spotify") {
+        return exe.contains("spotify");
+    }
+    if label_l.contains("vlc") {
+        return exe == "vlc.exe";
+    }
+    if label_l.contains("obs") {
+        return exe == "obs64.exe" || exe == "obs32.exe";
+    }
+    if id_l == "notes" || label_l.contains("notepad") {
+        return exe == "notepad.exe";
+    }
+    if id_l == "gallery" || label_l.contains("photo") {
+        return exe.contains("photos");
+    }
+    if id_l == "calendar" || label_l.contains("outlook") {
+        return exe.contains("outlook");
+    }
+    if id_l == "settings" || label_l.contains("setting") {
+        return exe == "systemsettings.exe";
+    }
+
+    // Strict whole-word token matching for any other custom app (never matches generic/short stems like "app"!).
+    let exe_stem = exe.strip_suffix(".exe").unwrap_or(&exe);
+    if exe_stem.len() < 4
+        || matches!(
+            exe_stem,
+            "app" | "host" | "main" | "client" | "helper" | "service" | "launcher" | "setup" | "update"
+        )
+    {
+        return false;
+    }
+    label_l
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| tok == exe_stem)
 }
 
 #[cfg(test)]
@@ -988,5 +1108,59 @@ mod tests {
         }
         assert!(dock.visible_height() > 75.0, "dock collapsed while hovering icon #13");
         assert_eq!(dock.hovered_idx, Some(13));
+    }
+
+    #[test]
+    fn generic_app_exe_never_hijacks_whatsapp_and_uwp_apps_separate_cleanly() {
+        let cfg = AppConfig::default();
+        let mut dock = DarkGlassDock::new_headless(1920, 1080, &cfg);
+        let wins = vec![
+            SwitcherWindow {
+                hwnd_raw: 1001,
+                title: "Elevated Utility".into(),
+                exe_name: "app.exe".into(),
+                icon_svg: "monitor".into(),
+            },
+            SwitcherWindow {
+                hwnd_raw: 1002,
+                title: "Photos".into(),
+                exe_name: "ApplicationFrameHost.exe".into(),
+                icon_svg: "gallery".into(),
+            },
+            SwitcherWindow {
+                hwnd_raw: 1003,
+                title: "Microsoft Store".into(),
+                exe_name: "ApplicationFrameHost.exe".into(),
+                icon_svg: "microsoft_store".into(),
+            },
+            SwitcherWindow {
+                hwnd_raw: 1004,
+                title: "WhatsApp".into(),
+                exe_name: "ApplicationFrameHost.exe".into(),
+                icon_svg: "whatsapp".into(),
+            },
+        ];
+
+        assert!(dock.sync_open_windows(&wins));
+        // WhatsApp must match its real UWP window (1004), NEVER hijacked by "app.exe" (1001)!
+        let wa = dock.items.iter().find(|i| i.app.id == "whatsapp").unwrap();
+        assert!(wa.running);
+        assert_eq!(wa.running_hwnd, 1004);
+
+        // Microsoft Store appears as its own dynamic item (not collapsed with Photos/WhatsApp).
+        let store = dock
+            .items
+            .iter()
+            .find(|i| i.is_dynamic && i.app.icon_svg == "microsoft_store.svg")
+            .unwrap();
+        assert_eq!(store.running_hwnd, 1003);
+
+        // Clicking an already-running external app in Dock focuses its HWND cleanly.
+        for _ in 0..120 {
+            dock.step_animation(1.0 / 60.0, Some((960.0, 1078.0)), false);
+        }
+        let wa_idx = dock.items.iter().position(|i| i.app.id == "whatsapp").unwrap();
+        let (wx, wy, _) = dock.item_layout()[wa_idx];
+        assert_eq!(dock.hit_test(wx, wy), DockAction::FocusWindow(1004));
     }
 }

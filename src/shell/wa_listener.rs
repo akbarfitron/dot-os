@@ -11,7 +11,9 @@ use windows::UI::Notifications::Management::{
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextLengthW, GetWindowTextW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
+};
 
 #[derive(Debug, Clone)]
 pub struct IncomingWaToast {
@@ -57,7 +59,7 @@ pub fn spawn_wa_notification_watcher() -> Receiver<IncomingWaToast> {
             }
 
             loop {
-                thread::sleep(Duration::from_millis(1500));
+                thread::sleep(Duration::from_millis(2500));
 
                 // 1) Primary path: Windows UserNotificationListener (full sender + message text)
                 if listener_allowed {
@@ -160,10 +162,13 @@ fn parse_wa_unread_from_title(title: &str) -> Option<u32> {
 }
 
 unsafe extern "system" fn find_wa_title_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
     let out = &mut *(lparam.0 as *mut u32);
     let len = GetWindowTextLengthW(hwnd);
     if len > 0 && len < 256 {
-        let mut buf = vec![0u16; (len + 1) as usize];
+        let mut buf = [0u16; 256];
         let copied = GetWindowTextW(hwnd, &mut buf);
         if copied > 0 {
             let title = String::from_utf16_lossy(&buf[..copied as usize]);

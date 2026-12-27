@@ -15,6 +15,7 @@ pub mod thumb;
 pub mod tray_apps;
 pub mod volume_osd;
 pub mod wa_listener;
+pub mod widgets;
 
 pub use alt_tab::{enumerate_switchable_windows, AltTabSwitcher};
 pub use audio::AudioDevice;
@@ -33,3 +34,4 @@ pub use thumb::WindowThumbnailCache;
 pub use tray_apps::{BackgroundTrayPopover, TrayAppsAction};
 pub use volume_osd::VolumeOsd;
 pub use wa_listener::spawn_wa_notification_watcher;
+pub use widgets::{DesktopWidgetInstance, DesktopWidgets, WidgetKind, WidgetSize};

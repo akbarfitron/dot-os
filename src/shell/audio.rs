@@ -193,27 +193,27 @@ pub fn set_default_output_device(device_id: &str) -> bool {
     }
 }
 
-pub fn get_master_volume_pct() -> u8 {
+pub fn get_master_volume_and_mute() -> Option<(u8, bool)> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let Ok(enm): windows::core::Result<IMMDeviceEnumerator> =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-        else {
-            return 75;
-        };
-        let Ok(dev) = enm.GetDefaultAudioEndpoint(eRender, eConsole) else {
-            return 75;
-        };
-        let Ok(ep): windows::core::Result<IAudioEndpointVolume> = dev.Activate(CLSCTX_ALL, None) else {
-            return 75;
-        };
-        let scalar = ep.GetMasterVolumeLevelScalar().unwrap_or(0.75);
-        (scalar.clamp(0.0, 1.0) * 100.0).round() as u8
+        let enm: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let dev = enm.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let ep: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).ok()?;
+        let scalar = ep.GetMasterVolumeLevelScalar().ok()?;
+        let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+        let pct = (scalar.clamp(0.0, 1.0) * 100.0).round() as u8;
+        Some((pct, muted))
     }
 }
 
+pub fn get_master_volume_pct() -> u8 {
+    get_master_volume_and_mute().map(|(p, _)| p).unwrap_or(75)
+}
+
 pub fn set_master_volume_pct(pct: u8) -> bool {
-    let scalar = (pct.min(100) as f32) / 100.0;
+    let clamped = pct.min(100);
+    let scalar = (clamped as f32) / 100.0;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let Ok(enm): windows::core::Result<IMMDeviceEnumerator> =
@@ -227,35 +227,37 @@ pub fn set_master_volume_pct(pct: u8) -> bool {
         let Ok(ep): windows::core::Result<IAudioEndpointVolume> = dev.Activate(CLSCTX_ALL, None) else {
             return false;
         };
+        let _ = ep.SetMute(clamped == 0, std::ptr::null());
         ep.SetMasterVolumeLevelScalar(scalar, std::ptr::null()).is_ok()
     }
 }
 
 pub fn step_master_volume(delta: i8) -> (u8, bool) {
-    let cur = get_master_volume_pct() as i16;
-    let next = (cur + delta as i16).clamp(0, 100) as u8;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         if let Ok(enm) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) {
             if let Ok(dev) = enm.GetDefaultAudioEndpoint(eRender, eConsole) {
                 if let Ok(ep) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
-                    let _ = ep.SetMute(false, std::ptr::null());
+                    let cur = (ep.GetMasterVolumeLevelScalar().unwrap_or(0.75).clamp(0.0, 1.0) * 100.0).round() as i16;
+                    let next = (cur + delta as i16).clamp(0, 100) as u8;
+                    let muted = next == 0;
+                    let _ = ep.SetMute(muted, std::ptr::null());
                     let _ = ep.SetMasterVolumeLevelScalar(next as f32 / 100.0, std::ptr::null());
-                    return (next, false);
+                    return (next, muted);
                 }
             }
         }
     }
-    (next, false)
+    ((75i16 + delta as i16).clamp(0, 100) as u8, false)
 }
 
 pub fn toggle_master_mute() -> (u8, bool) {
-    let cur_pct = get_master_volume_pct();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         if let Ok(enm) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) {
             if let Ok(dev) = enm.GetDefaultAudioEndpoint(eRender, eConsole) {
                 if let Ok(ep) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                    let cur_pct = (ep.GetMasterVolumeLevelScalar().unwrap_or(0.75).clamp(0.0, 1.0) * 100.0).round() as u8;
                     let was_muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
                     let next_muted = !was_muted;
                     let _ = ep.SetMute(next_muted, std::ptr::null());
@@ -264,7 +266,7 @@ pub fn toggle_master_mute() -> (u8, bool) {
             }
         }
     }
-    (cur_pct, false)
+    (75, false)
 }
 
 #[cfg(test)]

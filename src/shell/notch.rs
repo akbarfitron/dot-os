@@ -226,6 +226,17 @@ impl NotchPopover {
         (x, 52.0, w, h)
     }
 
+    /// Shared pixel-exact rectangles for the 2 `TANGKAP` action cards (Screenshot, Screen Record).
+    /// Used identically by `on_mouse_move`, `hit_test_click`, and `render` (zero dead zones).
+    pub fn recorder_card_rects(&self) -> [(f32, f32, f32, f32); 2] {
+        let (px, py, pw, _) = self.panel_rect();
+        let cw = (pw - 48.0 - 14.0) * 0.5;
+        [
+            (px + 24.0, py + 92.0, cw, 150.0),
+            (px + 24.0 + cw + 14.0, py + 92.0, cw, 150.0),
+        ]
+    }
+
     fn hit_test_power_row(&self, x: f32, y: f32) -> Option<PowerAction> {
         let (px, py, pw, ph) = self.panel_rect();
         let top = py + ph - 48.0;
@@ -314,12 +325,12 @@ impl NotchPopover {
                             }
                         }
                         NotchTab::Recorder => {
-                            let rcx = px + pw * 0.5;
-                            let rcy = py + 174.0;
-                            if (x - rcx).hypot(y - rcy) <= 26.0 {
-                                next_btn = Some(0);
-                            } else if y >= py + 218.0 && y <= py + 254.0 && x >= px + 60.0 && x <= px + pw - 60.0 {
-                                next_btn = Some(1);
+                            let cards = self.recorder_card_rects();
+                            for (ci, (cx, cy, cw, ch)) in cards.iter().enumerate() {
+                                if x >= *cx && x <= *cx + *cw && y >= *cy && y <= *cy + *ch {
+                                    next_btn = Some(ci as u8);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -448,14 +459,22 @@ impl NotchPopover {
             }
             NotchTab::Recorder => {
                 // Two big action cards: Left = Screenshot (camera.svg), Right = Screen Record (video.svg)
-                if y >= py + 86.0 && y <= py + 236.0 && x >= px + 24.0 && x <= px + pw - 24.0 {
-                    if x < px + pw * 0.5 {
-                        self.close();
-                        return NotchAction::TakeScreenshot;
-                    } else {
-                        self.close();
-                        return NotchAction::StartScreenRecord;
-                    }
+                let [left_card, right_card] = self.recorder_card_rects();
+                if x >= left_card.0
+                    && x <= left_card.0 + left_card.2
+                    && y >= left_card.1
+                    && y <= left_card.1 + left_card.3
+                {
+                    self.close();
+                    return NotchAction::TakeScreenshot;
+                }
+                if x >= right_card.0
+                    && x <= right_card.0 + right_card.2
+                    && y >= right_card.1
+                    && y <= right_card.1 + right_card.3
+                {
+                    self.close();
+                    return NotchAction::StartScreenRecord;
                 }
             }
         }
@@ -771,7 +790,7 @@ impl NotchPopover {
                         let h: Vec<u16> = "TANGKAP LAYAR  ·  1-KLIK TANPA BUKA SNIPPING TOOL".encode_utf16().collect();
                         ID2D1RenderTarget::DrawText(dc, &h, &hfmt, &D2D_RECT_F { left: px + 24.0, top: py + 66.0, right: px + pw - 24.0, bottom: py + 84.0 }, &red, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
-                    let cw = (pw - 48.0 - 14.0) * 0.5;
+                    let card_rects = self.recorder_card_rects();
                     let cards = [
                         (0u8, "camera", "SCREENSHOT", "Area / Jendela (Win+Shift+S)", false),
                         (1u8, "video", "REKAM LAYAR", "Rekam Video (Win+Alt+R)", true),
@@ -779,27 +798,28 @@ impl NotchPopover {
                     let t_fmt = fonts.format(FONT_MONO, 11.5, true, true).ok();
                     let s_fmt = fonts.format(FONT_SANS, 10.5, false, true).ok();
                     for (ci, ico, title, sub, is_rec) in cards {
-                        let cx = px + 24.0 + ci as f32 * (cw + 14.0);
+                        let (cx, cy_base, cw, ch) = card_rects[ci as usize];
+                        let cy = cy_base - (1.0 - alpha) * 14.0;
                         let cr = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: cx, top: py + 92.0, right: cx + cw, bottom: py + 242.0 },
+                            rect: D2D_RECT_F { left: cx, top: cy, right: cx + cw, bottom: cy + ch },
                             radiusX: 22.0,
                             radiusY: 22.0,
                         };
                         let hovered = self.hovered_btn == Some(ci);
                         dc.FillRoundedRectangle(&cr, if hovered { &white } else { &tab_bg });
-                        dc.DrawRoundedRectangle(&cr, if hovered || is_rec { &red } else { &border }, if hovered { 1.6 } else { 1.0 }, None);
+                        dc.DrawRoundedRectangle(&cr, if hovered || is_rec { &red } else { &border }, if hovered { 1.8 } else { 1.0 }, None);
 
                         let icx = cx + cw * 0.5;
-                        let icy = py + 142.0;
+                        let icy = cy + 50.0;
                         dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: icx, y: icy }, radiusX: 24.0, radiusY: 24.0 }, if is_rec { &red } else if hovered { &black } else { &circ_dark });
                         let _ = svgs.draw_icon_alpha(dc, ico, icx - 12.0, icy - 12.0, 24.0, "#FFFFFF", alpha);
                         if let Some(ref fmt) = t_fmt {
                             let tu: Vec<u16> = title.encode_utf16().collect();
-                            ID2D1RenderTarget::DrawText(dc, &tu, fmt, &D2D_RECT_F { left: cx + 8.0, top: py + 178.0, right: cx + cw - 8.0, bottom: py + 200.0 }, if hovered { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                            ID2D1RenderTarget::DrawText(dc, &tu, fmt, &D2D_RECT_F { left: cx + 8.0, top: cy + 86.0, right: cx + cw - 8.0, bottom: cy + 108.0 }, if hovered { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                         }
                         if let Some(ref fmt) = s_fmt {
                             let su: Vec<u16> = sub.encode_utf16().collect();
-                            ID2D1RenderTarget::DrawText(dc, &su, fmt, &D2D_RECT_F { left: cx + 8.0, top: py + 202.0, right: cx + cw - 8.0, bottom: py + 226.0 }, if hovered { &black } else { &muted }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                            ID2D1RenderTarget::DrawText(dc, &su, fmt, &D2D_RECT_F { left: cx + 8.0, top: cy + 110.0, right: cx + cw - 8.0, bottom: cy + 134.0 }, if hovered { &black } else { &muted }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                         }
                     }
                 }
@@ -906,16 +926,42 @@ mod tests {
         let mut notch = NotchPopover::new(1920);
         notch.open = true;
         notch.tab = NotchTab::Recorder;
-        let (px, py, pw, _) = notch.panel_rect();
+        let [left, right] = notch.recorder_card_rects();
 
-        // Click left card -> Screenshot
-        assert_eq!(notch.hit_test_click(px + pw * 0.25, py + 160.0), NotchAction::TakeScreenshot);
+        // Exact pixel hover bounds: corners inside left & right cards highlight cleanly;
+        // gap between cards and area above/below cards do not falsely highlight.
+        let (d1, _) = notch.on_mouse_move(left.0 + 2.0, left.1 + 2.0);
+        assert!(d1);
+        assert_eq!(notch.hovered_btn, Some(0));
+
+        let (d2, _) = notch.on_mouse_move(left.0 + left.2 - 2.0, left.1 + left.3 - 2.0);
+        assert!(!d2);
+        assert_eq!(notch.hovered_btn, Some(0));
+
+        // 14px gap between cards has no false hover
+        let (d_gap, _) = notch.on_mouse_move(left.0 + left.2 + 7.0, left.1 + 40.0);
+        assert!(d_gap);
+        assert_eq!(notch.hovered_btn, None);
+
+        // Right card bounds
+        let (d3, _) = notch.on_mouse_move(right.0 + 2.0, right.1 + right.3 - 2.0);
+        assert!(d3);
+        assert_eq!(notch.hovered_btn, Some(1));
+
+        // Click left card near bottom edge (py + 240) -> Screenshot
+        assert_eq!(
+            notch.hit_test_click(left.0 + 10.0, left.1 + left.3 - 2.0),
+            NotchAction::TakeScreenshot
+        );
         assert!(!notch.open);
 
-        // Click right card -> Screen Record
+        // Click right card near top edge (py + 94) -> Screen Record
         notch.open = true;
         notch.tab = NotchTab::Recorder;
-        assert_eq!(notch.hit_test_click(px + pw * 0.75, py + 160.0), NotchAction::StartScreenRecord);
+        assert_eq!(
+            notch.hit_test_click(right.0 + right.2 - 10.0, right.1 + 2.0),
+            NotchAction::StartScreenRecord
+        );
         assert!(!notch.open);
     }
 

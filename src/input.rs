@@ -264,6 +264,29 @@ fn vk_to_ascii_char(vk: u32, shift: bool, caps_lock: bool) -> Option<char> {
     }
 }
 
+/// Pure hardware volume-key classifier (zero Win32 calls, unit-testable).
+/// Returns `Some(Some(event))` on key-down (emit + consume) and `Some(None)` on key-up
+/// (consume silently so legacy Windows volume OSD never pops up on release).
+pub fn classify_volume_key(vk: u16, is_down: bool, is_up: bool) -> Option<Option<HotkeyEvent>> {
+    if vk != VK_VOLUME_UP.0 && vk != VK_VOLUME_DOWN.0 && vk != VK_VOLUME_MUTE.0 {
+        return None;
+    }
+    if is_down {
+        let ev = if vk == VK_VOLUME_UP.0 {
+            HotkeyEvent::VolumeUp
+        } else if vk == VK_VOLUME_DOWN.0 {
+            HotkeyEvent::VolumeDown
+        } else {
+            HotkeyEvent::VolumeMute
+        };
+        Some(Some(ev))
+    } else if is_up {
+        Some(None)
+    } else {
+        None
+    }
+}
+
 unsafe extern "system" fn low_level_keyboard_proc(
     code: i32,
     wparam: WPARAM,
@@ -276,19 +299,14 @@ unsafe extern "system" fn low_level_keyboard_proc(
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
         let vk = kb.vkCode as u16;
 
-        // Intercept hardware Volume keys to display Nothing LED Dot-Matrix Volume OSD
-        // instead of legacy Windows volume popup!
-        if is_down && (vk == VK_VOLUME_UP.0 || vk == VK_VOLUME_DOWN.0 || vk == VK_VOLUME_MUTE.0) {
-            let ev = if vk == VK_VOLUME_UP.0 {
-                HotkeyEvent::VolumeUp
-            } else if vk == VK_VOLUME_DOWN.0 {
-                HotkeyEvent::VolumeDown
-            } else {
-                HotkeyEvent::VolumeMute
-            };
-            if let Ok(guard) = tx_slot().try_lock() {
-                if let Some(ref tx) = *guard {
-                    let _ = tx.send(ev);
+        // Intercept hardware Volume keys (both key-down and key-up) to display Nothing LED
+        // Dot-Matrix Volume OSD instead of legacy Windows volume popup!
+        if let Some(opt_ev) = classify_volume_key(vk, is_down, is_up) {
+            if let Some(ev) = opt_ev {
+                if let Ok(guard) = tx_slot().try_lock() {
+                    if let Some(ref tx) = *guard {
+                        let _ = tx.send(ev);
+                    }
                 }
             }
             return LRESULT(1);
@@ -681,5 +699,34 @@ mod tests {
             Some((HotkeyEvent::KeyEscape, true))
         );
         assert!(!active);
+    }
+
+    #[test]
+    fn volume_keys_emit_on_down_and_swallow_on_up() {
+        assert_eq!(
+            classify_volume_key(VK_VOLUME_UP.0, true, false),
+            Some(Some(HotkeyEvent::VolumeUp))
+        );
+        assert_eq!(
+            classify_volume_key(VK_VOLUME_UP.0, false, true),
+            Some(None)
+        );
+        assert_eq!(
+            classify_volume_key(VK_VOLUME_DOWN.0, true, false),
+            Some(Some(HotkeyEvent::VolumeDown))
+        );
+        assert_eq!(
+            classify_volume_key(VK_VOLUME_DOWN.0, false, true),
+            Some(None)
+        );
+        assert_eq!(
+            classify_volume_key(VK_VOLUME_MUTE.0, true, false),
+            Some(Some(HotkeyEvent::VolumeMute))
+        );
+        assert_eq!(
+            classify_volume_key(VK_VOLUME_MUTE.0, false, true),
+            Some(None)
+        );
+        assert_eq!(classify_volume_key(b'A' as u16, true, false), None);
     }
 }
