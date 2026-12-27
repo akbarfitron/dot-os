@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 use std::path::Path;
 
 use windows::core::{w, HSTRING, Interface, PCWSTR};
@@ -9,13 +10,16 @@ use windows::Win32::Foundation::{
     WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_SIZE_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Device5, ID2D1DeviceContext5, ID2D1Factory6, ID2D1SvgDocument,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
 };
+
+use crate::config::FontMode;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
     D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -83,7 +87,20 @@ pub fn hex_color(hex: u32, alpha: f32) -> D2D1_COLOR_F {
 /// Retint black strokes and fills in SVG markup to `hex_rgb` (handles both stroke-based
 /// Nothing-LawnIcons and fill-based Simple Icons / Iconify SVGs cleanly).
 pub fn tint_svg_markup(svg: &str, hex_rgb: &str) -> String {
-    let mut out = svg.to_string();
+    let mut out = svg
+        .replace("role=\"img\"", "")
+        .replace("role='img'", "");
+    loop {
+        let lower = out.to_ascii_lowercase();
+        let Some(start) = lower.find("<title") else {
+            break;
+        };
+        let Some(end_rel) = lower[start..].find("</title>") else {
+            break;
+        };
+        out.replace_range(start..start + end_rel + 8, "");
+    }
+
     let stroke_dq = format!("stroke=\"{hex_rgb}\"");
     let stroke_sq = format!("stroke='{hex_rgb}'");
     let fill_dq = format!("fill=\"{hex_rgb}\"");
@@ -194,6 +211,14 @@ impl FontPalette {
         Ok(Self { dwrite })
     }
 
+    /// Returns the display/editorial font family matching the user's `FontMode`.
+    pub fn display_font(mode: FontMode) -> &'static str {
+        match mode {
+            FontMode::EditorialSerif => FONT_SERIF,
+            FontMode::GeometricSans => FONT_SANS,
+        }
+    }
+
     pub fn format(
         &self,
         family: &str,
@@ -274,6 +299,46 @@ impl SvgIconCache {
 
     pub fn count(&self) -> usize {
         self.icons.len()
+    }
+
+    /// Renders a cached SVG with layer opacity `alpha` in `0.0..=1.0`.
+    pub fn draw_icon_alpha(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        name: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        tint_hex: &str,
+        alpha: f32,
+    ) -> bool {
+        let a = alpha.clamp(0.0, 1.0);
+        if a <= 0.005 {
+            return self.get_raw(name).is_some();
+        }
+        if a >= 0.995 {
+            return self.draw_icon(dc, name, x, y, size, tint_hex);
+        }
+        unsafe {
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: D2D_RECT_F {
+                    left: x - 2.0,
+                    top: y - 2.0,
+                    right: x + size + 2.0,
+                    bottom: y + size + 2.0,
+                },
+                geometricMask: ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: a,
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&params, None);
+            let ok = self.draw_icon(dc, name, x, y, size, tint_hex);
+            dc.PopLayer();
+            ok
+        }
     }
 
     /// Renders a cached 192x192 Nothing-LawnIcons SVG onto `dc` at `(x, y)` scaled to `size`.
@@ -524,10 +589,13 @@ impl OverlaySurface {
             }
         }
 
-        let mut ex_style =
-            WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        let mut ex_style = WS_EX_LAYERED
+            | WS_EX_NOREDIRECTIONBITMAP
+            | WS_EX_TOOLWINDOW
+            | WS_EX_TOPMOST
+            | WS_EX_NOACTIVATE;
         if click_through {
-            ex_style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+            ex_style |= WS_EX_TRANSPARENT;
         }
 
         // Note: intentionally never calls SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
@@ -615,11 +683,13 @@ impl OverlaySurface {
     pub fn set_click_through(&mut self, click_through: bool) {
         unsafe {
             let cur = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
-            let flags = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
+            let transparent = WS_EX_TRANSPARENT.0 as isize;
+            let no_activate = WS_EX_NOACTIVATE.0 as isize;
+            let base = cur | no_activate;
             let next = if click_through {
-                cur | flags
+                base | transparent
             } else {
-                cur & !flags
+                base & !transparent
             };
             if next != cur {
                 SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
@@ -776,6 +846,91 @@ mod tests {
         assert!(norm.contains(r#"width="24""#));
         assert!(norm.contains(r#"height="24""#));
         assert!(norm.contains(r##"stroke="#FFFFFF""##));
+
+        // Verify Simple-Icons role="img" and <title> are stripped cleanly
+        let simple = r#"<svg role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Blender</title><path d="M0 0"/></svg>"#;
+        let simple_norm = tint_svg_markup(simple, "#FFFFFF");
+        assert!(!simple_norm.contains("role="));
+        assert!(!simple_norm.contains("<title>"));
+        assert!(simple_norm.contains(r##"fill="#FFFFFF""##));
+    }
+
+    #[test]
+    fn display_font_matches_font_mode() {
+        assert_eq!(FontPalette::display_font(FontMode::EditorialSerif), FONT_SERIF);
+        assert_eq!(FontPalette::display_font(FontMode::GeometricSans), FONT_SANS);
+    }
+
+    #[test]
+    fn all_53_svg_icons_draw_via_d2d_without_error() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("icons");
+        let cache = SvgIconCache::load_from_dir(&dir);
+        assert_eq!(cache.count(), 53, "expected all 53 downloaded SVGs");
+
+        let gpu = GpuContext::new().expect("GpuContext should initialize");
+        let d2d_dc: ID2D1DeviceContext5 = unsafe {
+            gpu.d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .expect("CreateDeviceContext should succeed")
+        };
+        let target_props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let target_bmp = unsafe {
+            d2d_dc
+                .CreateBitmap(
+                    windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                        width: 64,
+                        height: 64,
+                    },
+                    None,
+                    0,
+                    &target_props,
+                )
+                .expect("CreateBitmap offscreen target should succeed")
+        };
+        unsafe {
+            d2d_dc.SetTarget(&target_bmp);
+        }
+
+        let mut stems: Vec<String> = std::fs::read_dir(&dir)
+            .expect("read assets/icons")
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let p = e.path();
+                if p.extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.eq_ignore_ascii_case("svg"))
+                    .unwrap_or(false)
+                {
+                    p.file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_lowercase())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        stems.sort();
+        assert_eq!(stems.len(), 53);
+
+        unsafe {
+            d2d_dc.BeginDraw();
+            for stem in &stems {
+                assert!(
+                    cache.draw_icon(&d2d_dc, stem, 0.0, 0.0, 24.0, "#FFFFFF"),
+                    "D2D CreateSvgDocument/draw_icon failed for icon '{stem}'"
+                );
+            }
+            let _ = d2d_dc.EndDraw(None, None);
+        }
     }
 
     #[test]

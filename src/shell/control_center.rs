@@ -2,8 +2,9 @@
 
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext5, ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+    ID2D1DeviceContext5, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -14,6 +15,7 @@ use crate::config::{AppConfig, COLOR_NOTHING_RED};
 use crate::gpu::{hex_color, rgba_f, FontPalette, SvgIconCache, FONT_MONO, FONT_SANS};
 use crate::motion::Spring1D;
 use crate::optimizer::TweakId;
+use crate::shell::audio::{get_master_volume_pct, set_master_volume_pct};
 
 const PANEL_W: f32 = 420.0;
 const PANEL_H: f32 = 560.0;
@@ -52,6 +54,7 @@ pub enum ControlAction {
     ToggleGameMode,
     ToggleWarm,
     TriggerOptimizer(TweakId),
+    SetVolume(u8),
     SetDockOpacity(f32),
     LockScreen,
     OpenSettings,
@@ -70,12 +73,15 @@ pub struct ControlCenter {
     pub brightness: f32,
     pub volume: f32,
     pub dock_opacity: f32,
+    pub hovered_zone: Option<u8>,
+    pub active_slider: Option<usize>,
     panel_rect: (f32, f32, f32, f32),
 }
 
 impl ControlCenter {
     pub fn new(screen_w: u32, cfg: &AppConfig) -> Self {
         let x = ((screen_w as f32) - (PANEL_W + PANEL_RIGHT_MARGIN)).max(PANEL_RIGHT_MARGIN);
+        let init_vol = (get_master_volume_pct() as f32 / 100.0).clamp(0.0, 1.0);
         Self {
             open: false,
             anim: Spring1D::new(0.0),
@@ -86,8 +92,10 @@ impl ControlCenter {
             game_mode: false,
             warm_shift: false,
             brightness: 0.80,
-            volume: 0.65,
+            volume: init_vol,
             dock_opacity: cfg.dock_opacity.clamp(DOCK_OPACITY_MIN, DOCK_OPACITY_MAX),
+            hovered_zone: None,
+            active_slider: None,
             panel_rect: (x, PANEL_Y, PANEL_W, PANEL_H),
         }
     }
@@ -96,9 +104,110 @@ impl ControlCenter {
         self.panel_rect
     }
 
+    pub fn refresh_volume(&mut self) {
+        self.volume = (get_master_volume_pct() as f32 / 100.0).clamp(0.0, 1.0);
+    }
+
+    pub fn sync_volume_pct(&mut self, pct: u8) {
+        self.volume = (pct.min(100) as f32) / 100.0;
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
+        if self.open {
+            self.refresh_volume();
+        } else {
+            self.hovered_zone = None;
+            self.active_slider = None;
+        }
         self.anim.set_target(if self.open { 1.0 } else { 0.0 });
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.hovered_zone = None;
+        self.active_slider = None;
+        self.anim.set_target(0.0);
+    }
+
+    pub fn on_mouse_up(&mut self) {
+        self.active_slider = None;
+    }
+
+    fn apply_slider_x(&mut self, idx: usize, x: f32) -> ControlAction {
+        let rect = self.slider_rect(idx);
+        let norm = ((x - rect.0) / rect.2).clamp(0.0, 1.0);
+        match idx {
+            0 => {
+                self.brightness = norm;
+                ControlAction::None
+            }
+            1 => {
+                self.volume = norm;
+                let pct = (norm * 100.0).round() as u8;
+                let _ = set_master_volume_pct(pct);
+                ControlAction::SetVolume(pct)
+            }
+            2 => {
+                self.dock_opacity = (DOCK_OPACITY_MIN + norm * (DOCK_OPACITY_MAX - DOCK_OPACITY_MIN))
+                    .clamp(DOCK_OPACITY_MIN, DOCK_OPACITY_MAX);
+                ControlAction::SetDockOpacity(self.dock_opacity)
+            }
+            _ => ControlAction::None,
+        }
+    }
+
+    fn hit_hover_zone(&self, x: f32, y: f32) -> Option<u8> {
+        if !self.open {
+            return None;
+        }
+        if point_in_rect(x, y, self.wifi_rect()) {
+            return Some(1);
+        }
+        if point_in_rect(x, y, self.hotspot_rect()) {
+            return Some(2);
+        }
+        if point_in_rect(x, y, self.bluetooth_rect()) {
+            return Some(3);
+        }
+        for i in 0..4 {
+            if point_in_circle(x, y, self.circle_center(i)) {
+                return Some(4 + i as u8);
+            }
+        }
+        for i in 0..3 {
+            if point_in_rect(x, y, self.slider_rect(i)) {
+                return Some(8 + i as u8);
+            }
+        }
+        if point_in_circle(x, y, self.settings_btn_center()) {
+            return Some(11);
+        }
+        if point_in_circle(x, y, self.lock_btn_center()) {
+            return Some(12);
+        }
+        None
+    }
+
+    /// Updates hover feedback and drags any active slider smoothly.
+    /// Returns `(needs_redraw, emitted_action)`.
+    pub fn on_mouse_move(&mut self, x: f32, y: f32) -> (bool, ControlAction) {
+        let mut dirty = false;
+        let mut action = ControlAction::None;
+        if let Some(slider_idx) = self.active_slider {
+            if self.open {
+                action = self.apply_slider_x(slider_idx, x);
+                dirty = true;
+            } else {
+                self.active_slider = None;
+            }
+        }
+        let next_hover = self.hit_hover_zone(x, y);
+        if next_hover != self.hovered_zone {
+            self.hovered_zone = next_hover;
+            dirty = true;
+        }
+        (dirty, action)
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -192,22 +301,20 @@ impl ControlCenter {
 
         let b_rect = self.slider_rect(0);
         if point_in_rect(x, y, b_rect) {
-            self.brightness = ((x - b_rect.0) / b_rect.2).clamp(0.0, 1.0);
-            return ControlAction::None;
+            self.active_slider = Some(0);
+            return self.apply_slider_x(0, x);
         }
 
         let v_rect = self.slider_rect(1);
         if point_in_rect(x, y, v_rect) {
-            self.volume = ((x - v_rect.0) / v_rect.2).clamp(0.0, 1.0);
-            return ControlAction::None;
+            self.active_slider = Some(1);
+            return self.apply_slider_x(1, x);
         }
 
         let d_rect = self.slider_rect(2);
         if point_in_rect(x, y, d_rect) {
-            let norm = ((x - d_rect.0) / d_rect.2).clamp(0.0, 1.0);
-            self.dock_opacity = (DOCK_OPACITY_MIN + norm * (DOCK_OPACITY_MAX - DOCK_OPACITY_MIN))
-                .clamp(DOCK_OPACITY_MIN, DOCK_OPACITY_MAX);
-            return ControlAction::SetDockOpacity(self.dock_opacity);
+            self.active_slider = Some(2);
+            return self.apply_slider_x(2, x);
         }
 
         if point_in_circle(x, y, self.settings_btn_center()) {
@@ -230,7 +337,9 @@ impl ControlCenter {
 
         let panel_bg = rgba_f(9, 9, 13, 0.90 * alpha);
         let panel_rim = rgba_f(255, 255, 255, 0.14 * alpha);
+        let hover_rim = rgba_f(255, 255, 255, 0.44 * alpha);
         let inactive_tile = hex_color(0x1A1A1E, alpha);
+        let inactive_hover = hex_color(0x24242C, alpha);
         let active_tile = hex_color(0xFFFFFF, alpha);
         let white_text = hex_color(0xFFFFFF, alpha);
         let muted_text = hex_color(0xFFFFFF, 0.62 * alpha);
@@ -245,7 +354,13 @@ impl ControlCenter {
             let Ok(rim_brush) = dc.CreateSolidColorBrush(&panel_rim, None) else {
                 return;
             };
+            let Ok(hover_rim_brush) = dc.CreateSolidColorBrush(&hover_rim, None) else {
+                return;
+            };
             let Ok(inactive_brush) = dc.CreateSolidColorBrush(&inactive_tile, None) else {
+                return;
+            };
+            let Ok(inactive_hover_brush) = dc.CreateSolidColorBrush(&inactive_hover, None) else {
                 return;
             };
             let Ok(active_brush) = dc.CreateSolidColorBrush(&active_tile, None) else {
@@ -333,12 +448,19 @@ impl ControlCenter {
             );
 
             // Top-left: 2 stacked 2x1 stadium pills (WI-FI 6, HOTSPOT)
-            for (rect, label, active) in [
-                (self.wifi_rect(), "WI-FI 6", self.wifi_on),
-                (self.hotspot_rect(), "HOTSPOT", self.hotspot_on),
+            for (zone_id, rect, label, active) in [
+                (1u8, self.wifi_rect(), "WI-FI 6", self.wifi_on),
+                (2u8, self.hotspot_rect(), "HOTSPOT", self.hotspot_on),
             ] {
                 let (rx, ry, rw, rh) = (rect.0, rect.1 + slide_y, rect.2, rect.3);
-                let fill = if active { &active_brush } else { &inactive_brush };
+                let hovered = self.hovered_zone == Some(zone_id);
+                let fill = if active {
+                    &active_brush
+                } else if hovered {
+                    &inactive_hover_brush
+                } else {
+                    &inactive_brush
+                };
                 let fg = if active { &black_brush } else { &white_brush };
                 let sub_fg = if active {
                     &muted_black_brush
@@ -356,6 +478,14 @@ impl ControlCenter {
                     radiusY: rh * 0.5,
                 };
                 dc.FillRoundedRectangle(&rr, fill);
+                if hovered {
+                    dc.DrawRoundedRectangle(
+                        &rr,
+                        if active { &red_brush } else { &hover_rim_brush },
+                        1.4,
+                        None,
+                    );
+                }
                 draw_text(
                     dc,
                     label,
@@ -378,11 +508,14 @@ impl ControlCenter {
                 );
             }
 
-            // Top-right: 2x2 rounded-square BLUETOOTH card
+            // Top-right: 2x2 rounded-square BLUETOOTH card with authentic bluetooth.svg
             let (bx, by, bw, bh) = self.bluetooth_rect();
             let by = by + slide_y;
+            let bt_hovered = self.hovered_zone == Some(3);
             let bt_fill = if self.bluetooth_on {
                 &active_brush
+            } else if bt_hovered {
+                &inactive_hover_brush
             } else {
                 &inactive_brush
             };
@@ -407,6 +540,23 @@ impl ControlCenter {
                 radiusY: 28.0,
             };
             dc.FillRoundedRectangle(&bt_rr, bt_fill);
+            if bt_hovered {
+                dc.DrawRoundedRectangle(
+                    &bt_rr,
+                    if self.bluetooth_on { &red_brush } else { &hover_rim_brush },
+                    1.4,
+                    None,
+                );
+            }
+            let _ = svgs.draw_icon_alpha(
+                dc,
+                "bluetooth",
+                bx + bw - 38.0,
+                by + 18.0,
+                20.0,
+                if self.bluetooth_on { "#000000" } else { "#FFFFFF" },
+                alpha,
+            );
             draw_text(
                 dc,
                 "BLUETOOTH",
@@ -414,7 +564,7 @@ impl ControlCenter {
                 bt_fg,
                 bx + 20.0,
                 by + 20.0,
-                bx + bw - 16.0,
+                bx + bw - 44.0,
                 by + 46.0,
             );
             draw_text(
@@ -442,7 +592,14 @@ impl ControlCenter {
             for (idx, (label, active, red_dot)) in circles.into_iter().enumerate() {
                 let (cx, cy, r) = self.circle_center(idx);
                 let cy = cy + slide_y;
-                let fill = if active { &active_brush } else { &inactive_brush };
+                let hovered = self.hovered_zone == Some(4 + idx as u8);
+                let fill = if active {
+                    &active_brush
+                } else if hovered {
+                    &inactive_hover_brush
+                } else {
+                    &inactive_brush
+                };
                 let fg = if active { &black_brush } else { &white_brush };
                 let ell = D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: cx, y: cy },
@@ -450,6 +607,14 @@ impl ControlCenter {
                     radiusY: r,
                 };
                 dc.FillEllipse(&ell, fill);
+                if hovered {
+                    dc.DrawEllipse(
+                        &ell,
+                        if active { &red_brush } else { &hover_rim_brush },
+                        1.4,
+                        None,
+                    );
+                }
                 draw_text(
                     dc,
                     label,
@@ -475,18 +640,35 @@ impl ControlCenter {
                 }
             }
 
-            // Sliders: 3 thick solid-white fill pill sliders (BRIGHTNESS, VOLUME, DOCK GLASS)
+            // Sliders: 3 thick solid-white fill pill sliders with pixel-perfect Binary-Flip clip!
             let dock_norm = ((self.dock_opacity - DOCK_OPACITY_MIN)
                 / (DOCK_OPACITY_MAX - DOCK_OPACITY_MIN))
                 .clamp(0.0, 1.0);
             let sliders = [
-                ("BRIGHTNESS", self.brightness.clamp(0.0, 1.0), (self.brightness * 100.0).round() as i32),
-                ("VOLUME", self.volume.clamp(0.0, 1.0), (self.volume * 100.0).round() as i32),
-                ("DOCK GLASS", dock_norm, (self.dock_opacity * 100.0).round() as i32),
+                (
+                    "BRIGHTNESS",
+                    "monitor",
+                    self.brightness.clamp(0.0, 1.0),
+                    (self.brightness * 100.0).round() as i32,
+                ),
+                (
+                    "VOLUME",
+                    "volume_high",
+                    self.volume.clamp(0.0, 1.0),
+                    (self.volume * 100.0).round() as i32,
+                ),
+                (
+                    "DOCK GLASS",
+                    "settings",
+                    dock_norm,
+                    (self.dock_opacity * 100.0).round() as i32,
+                ),
             ];
-            for (idx, (label, norm, pct)) in sliders.into_iter().enumerate() {
+            for (idx, (label, icon_name, norm, pct)) in sliders.into_iter().enumerate() {
                 let (sx, sy, sw, sh) = self.slider_rect(idx);
                 let sy = sy + slide_y;
+                let hovered = self.hovered_zone == Some(8 + idx as u8)
+                    || self.active_slider == Some(idx);
                 let track_rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: sx,
@@ -497,69 +679,121 @@ impl ControlCenter {
                     radiusX: sh * 0.5,
                     radiusY: sh * 0.5,
                 };
-                dc.FillRoundedRectangle(&track_rr, &inactive_brush);
+                dc.FillRoundedRectangle(
+                    &track_rr,
+                    if hovered {
+                        &inactive_hover_brush
+                    } else {
+                        &inactive_brush
+                    },
+                );
 
-                if norm > 0.01 {
-                    let fill_w = (sw * norm).clamp(sh, sw);
+                let pct_text = format!("{pct}%");
+                let icon_sz = 15.0;
+                let icon_x = sx + 16.0;
+                let icon_y = sy + (sh - icon_sz) * 0.5;
+
+                // Pass 1: Dark-track white text & white SVG icon
+                let _ = svgs.draw_icon_alpha(dc, icon_name, icon_x, icon_y, icon_sz, "#FFFFFF", alpha);
+                draw_text(
+                    dc,
+                    label,
+                    &mono_header,
+                    &white_brush,
+                    sx + 38.0,
+                    sy,
+                    sx + sw - 72.0,
+                    sy + sh,
+                );
+                draw_text(
+                    dc,
+                    &pct_text,
+                    &slider_right,
+                    &white_brush,
+                    sx + sw - 80.0,
+                    sy,
+                    sx + sw - 18.0,
+                    sy + sh,
+                );
+
+                // Pass 2: Clipped solid-white fill + inverted pure-black text & SVG icon
+                if norm > 0.005 {
+                    let fill_w = (sw * norm).clamp(0.0, sw);
+                    let clip_rect = D2D_RECT_F {
+                        left: sx,
+                        top: sy,
+                        right: sx + fill_w,
+                        bottom: sy + sh,
+                    };
+                    dc.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                     let fill_rr = D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
                             left: sx,
                             top: sy,
-                            right: sx + fill_w,
+                            right: sx + fill_w.max(sh),
                             bottom: sy + sh,
                         },
                         radiusX: sh * 0.5,
                         radiusY: sh * 0.5,
                     };
                     dc.FillRoundedRectangle(&fill_rr, &active_brush);
+                    let _ = svgs.draw_icon_alpha(dc, icon_name, icon_x, icon_y, icon_sz, "#000000", alpha);
+                    draw_text(
+                        dc,
+                        label,
+                        &mono_header,
+                        &black_brush,
+                        sx + 38.0,
+                        sy,
+                        sx + sw - 72.0,
+                        sy + sh,
+                    );
+                    draw_text(
+                        dc,
+                        &pct_text,
+                        &slider_right,
+                        &black_brush,
+                        sx + sw - 80.0,
+                        sy,
+                        sx + sw - 18.0,
+                        sy + sh,
+                    );
+                    dc.PopAxisAlignedClip();
                 }
 
-                let label_fg = if norm > 0.25 { &black_brush } else { &white_brush };
-                let pct_fg = if norm > 0.85 { &black_brush } else { &white_brush };
-                draw_text(
-                    dc,
-                    label,
-                    &mono_header,
-                    label_fg,
-                    sx + 20.0,
-                    sy,
-                    sx + sw - 72.0,
-                    sy + sh,
-                );
-                let pct_text = format!("{pct}%");
-                draw_text(
-                    dc,
-                    &pct_text,
-                    &slider_right,
-                    pct_fg,
-                    sx + sw - 80.0,
-                    sy,
-                    sx + sw - 18.0,
-                    sy + sh,
-                );
+                if hovered {
+                    dc.DrawRoundedRectangle(&track_rr, &hover_rim_brush, 1.2, None);
+                }
             }
 
             // Bottom row: circular settings.svg and lock.svg buttons via svgs.draw_icon
-            for ((cx, cy, r), icon_name) in [
-                (self.settings_btn_center(), "settings"),
-                (self.lock_btn_center(), "lock"),
+            for (zone_id, (cx, cy, r), icon_name) in [
+                (11u8, self.settings_btn_center(), "settings"),
+                (12u8, self.lock_btn_center(), "lock"),
             ] {
                 let cy = cy + slide_y;
+                let hovered = self.hovered_zone == Some(zone_id);
                 let ell = D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: cx, y: cy },
                     radiusX: r,
                     radiusY: r,
                 };
-                dc.FillEllipse(&ell, &inactive_brush);
-                dc.DrawEllipse(&ell, &rim_brush, 1.0, None);
+                dc.FillEllipse(&ell, if hovered { &active_brush } else { &inactive_brush });
+                dc.DrawEllipse(
+                    &ell,
+                    if hovered { &red_brush } else { &rim_brush },
+                    if hovered { 1.4 } else { 1.0 },
+                    None,
+                );
                 let icon_size = 24.0;
-                let _ = svgs.draw_icon(
+                let _ = svgs.draw_icon_alpha(
                     dc,
                     icon_name,
                     cx - icon_size * 0.5,
                     cy - icon_size * 0.5,
                     icon_size,
-                    "#FFFFFF",
+                    if hovered { "#000000" } else { "#FFFFFF" },
+                    alpha,
                 );
             }
 
@@ -694,9 +928,16 @@ mod tests {
         let (vsx, vsy, vsw, vsh) = cc.slider_rect(1);
         assert_eq!(
             cc.hit_test_click(vsx + vsw * 0.25, vsy + vsh * 0.5),
-            ControlAction::None
+            ControlAction::SetVolume(25)
         );
         assert!((cc.volume - 0.25).abs() < 1e-3);
+
+        // Live drag scrubbing on volume slider updates smoothly until mouse up.
+        let (drag_dirty, drag_act) = cc.on_mouse_move(vsx + vsw * 0.75, vsy + vsh * 0.5);
+        assert!(drag_dirty);
+        assert_eq!(drag_act, ControlAction::SetVolume(75));
+        cc.on_mouse_up();
+        assert!(cc.active_slider.is_none());
 
         let (dsx, dsy, dsw, dsh) = cc.slider_rect(2);
         let dock_act = cc.hit_test_click(dsx + dsw * 0.5, dsy + dsh * 0.5);

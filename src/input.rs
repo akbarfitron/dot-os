@@ -10,10 +10,11 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LWIN, VK_MENU, VK_OEM_2,
-    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RETURN, VK_RWIN, VK_SHIFT,
-    VK_SPACE, VK_UP,
+    GetAsyncKeyState, GetKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_HOME, VK_LEFT, VK_LMENU, VK_LWIN, VK_MENU, VK_OEM_1, VK_OEM_2, VK_OEM_3,
+    VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+    VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
@@ -34,6 +35,7 @@ pub enum HotkeyEvent {
     AltTabCloseSelected,
     LockScreen,
     ToggleControlCenter,
+    HideActiveApp,
     EmergencyRestoreExplorer,
     Quit,
     KeyChar(char),
@@ -41,20 +43,81 @@ pub enum HotkeyEvent {
     KeyDelete,
     KeySelectAll,
     KeyCopy,
+    KeyPaste,
+    KeyUndo,
+    KeySave,
     KeyEnter,
     KeyEscape,
     KeyUp,
     KeyDown,
+    KeyLeft,
+    KeyRight,
+    KeyHome,
+    KeyEnd,
 }
 
 static HOOK_TX: OnceLock<Mutex<Option<Sender<HotkeyEvent>>>> = OnceLock::new();
 static CAPTURE_TEXT: AtomicBool = AtomicBool::new(false);
+static CAPTURE_ESCAPE: AtomicBool = AtomicBool::new(false);
 static GAME_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
+static ALT_TAB_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WIN_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_COMBO_USED: AtomicBool = AtomicBool::new(false);
 
 fn tx_slot() -> &'static Mutex<Option<Sender<HotkeyEvent>>> {
     HOOK_TX.get_or_init(|| Mutex::new(None))
+}
+
+/// Pure `Alt+Tab` state-machine classifier (zero Win32 calls, unit-testable).
+/// Returns `Some((event, should_consume_key))`.
+pub fn classify_alt_tab_key(
+    vk: u32,
+    is_down: bool,
+    is_up: bool,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    game_passthrough: bool,
+    alt_tab_active: &mut bool,
+) -> Option<(HotkeyEvent, bool)> {
+    if game_passthrough {
+        *alt_tab_active = false;
+        return None;
+    }
+
+    if is_down && vk == VK_TAB.0 as u32 && alt && !ctrl {
+        *alt_tab_active = true;
+        let ev = if shift {
+            HotkeyEvent::AltTabPrev
+        } else {
+            HotkeyEvent::AltTabNext
+        };
+        return Some((ev, true));
+    }
+
+    if *alt_tab_active {
+        if is_up
+            && (vk == VK_MENU.0 as u32
+                || vk == VK_LMENU.0 as u32
+                || vk == VK_RMENU.0 as u32)
+        {
+            *alt_tab_active = false;
+            return Some((HotkeyEvent::AltTabCommit, false));
+        }
+        if is_down && vk == b'Q' as u32 {
+            return Some((HotkeyEvent::AltTabCloseSelected, true));
+        }
+        if is_down && vk == VK_RETURN.0 as u32 {
+            *alt_tab_active = false;
+            return Some((HotkeyEvent::AltTabCommit, true));
+        }
+        if is_down && vk == VK_ESCAPE.0 as u32 {
+            *alt_tab_active = false;
+            return Some((HotkeyEvent::KeyEscape, true));
+        }
+    }
+
+    None
 }
 
 /// Pure hotkey & text-capture classifier (zero Win32 calls, unit-testable).
@@ -65,6 +128,18 @@ pub fn classify_key(
     shift: bool,
     capture_text: bool,
 ) -> Option<HotkeyEvent> {
+    classify_key_with_caps(vk, ctrl, alt, shift, false, capture_text)
+}
+
+/// Pure hotkey & text-capture classifier with explicit `caps_lock` state.
+pub fn classify_key_with_caps(
+    vk: u32,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    caps_lock: bool,
+    capture_text: bool,
+) -> Option<HotkeyEvent> {
     if ctrl && alt && shift && vk == b'R' as u32 {
         return Some(HotkeyEvent::EmergencyRestoreExplorer);
     }
@@ -72,6 +147,7 @@ pub fn classify_key(
         return match vk {
             x if x == b'L' as u32 => Some(HotkeyEvent::LockScreen),
             x if x == b'C' as u32 => Some(HotkeyEvent::ToggleControlCenter),
+            x if x == b'H' as u32 => Some(HotkeyEvent::HideActiveApp),
             x if x == b'S' as u32 => Some(HotkeyEvent::OpenCustomize),
             x if x == b'A' as u32 => Some(HotkeyEvent::OpenAppLibrary),
             x if x == b'W' as u32 => Some(HotkeyEvent::DemoWhatsApp),
@@ -93,13 +169,14 @@ pub fn classify_key(
     }
 
     if ctrl && !alt && !shift {
-        if vk == b'A' as u32 {
-            return Some(HotkeyEvent::KeySelectAll);
-        }
-        if vk == b'C' as u32 {
-            return Some(HotkeyEvent::KeyCopy);
-        }
-        return None;
+        return match vk {
+            x if x == b'A' as u32 => Some(HotkeyEvent::KeySelectAll),
+            x if x == b'C' as u32 => Some(HotkeyEvent::KeyCopy),
+            x if x == b'V' as u32 => Some(HotkeyEvent::KeyPaste),
+            x if x == b'Z' as u32 => Some(HotkeyEvent::KeyUndo),
+            x if x == b'S' as u32 => Some(HotkeyEvent::KeySave),
+            _ => None,
+        };
     }
 
     if ctrl || alt {
@@ -124,16 +201,29 @@ pub fn classify_key(
     if vk == VK_DOWN.0 as u32 {
         return Some(HotkeyEvent::KeyDown);
     }
+    if vk == VK_LEFT.0 as u32 {
+        return Some(HotkeyEvent::KeyLeft);
+    }
+    if vk == VK_RIGHT.0 as u32 {
+        return Some(HotkeyEvent::KeyRight);
+    }
+    if vk == VK_HOME.0 as u32 {
+        return Some(HotkeyEvent::KeyHome);
+    }
+    if vk == VK_END.0 as u32 {
+        return Some(HotkeyEvent::KeyEnd);
+    }
 
-    vk_to_ascii_char(vk, shift).map(HotkeyEvent::KeyChar)
+    vk_to_ascii_char(vk, shift, caps_lock).map(HotkeyEvent::KeyChar)
 }
 
-fn vk_to_ascii_char(vk: u32, shift: bool) -> Option<char> {
+fn vk_to_ascii_char(vk: u32, shift: bool, caps_lock: bool) -> Option<char> {
     match vk {
         x if x == VK_SPACE.0 as u32 => Some(' '),
         0x41..=0x5A => {
             let base = (vk as u8) as char;
-            Some(if shift {
+            let upper = shift ^ caps_lock;
+            Some(if upper {
                 base
             } else {
                 base.to_ascii_lowercase()
@@ -148,11 +238,17 @@ fn vk_to_ascii_char(vk: u32, shift: bool) -> Option<char> {
                 (vk as u8) as char
             })
         }
+        x if x == VK_OEM_1.0 as u32 => Some(if shift { ':' } else { ';' }),
         x if x == VK_OEM_PLUS.0 as u32 => Some(if shift { '+' } else { '=' }),
+        x if x == VK_OEM_COMMA.0 as u32 => Some(if shift { '<' } else { ',' }),
         x if x == VK_OEM_MINUS.0 as u32 => Some(if shift { '_' } else { '-' }),
         x if x == VK_OEM_PERIOD.0 as u32 => Some(if shift { '>' } else { '.' }),
-        x if x == VK_OEM_COMMA.0 as u32 => Some(if shift { '<' } else { ',' }),
         x if x == VK_OEM_2.0 as u32 => Some(if shift { '?' } else { '/' }),
+        x if x == VK_OEM_3.0 as u32 => Some(if shift { '~' } else { '`' }),
+        x if x == VK_OEM_4.0 as u32 => Some(if shift { '{' } else { '[' }),
+        x if x == VK_OEM_5.0 as u32 => Some(if shift { '|' } else { '\\' }),
+        x if x == VK_OEM_6.0 as u32 => Some(if shift { '}' } else { ']' }),
+        x if x == VK_OEM_7.0 as u32 => Some(if shift { '"' } else { '\'' }),
         // Numpad digits & math operators
         0x60..=0x69 => Some(((vk - 0x60) as u8 + b'0') as char),
         0x6A => Some('*'),
@@ -176,9 +272,39 @@ unsafe extern "system" fn low_level_keyboard_proc(
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
         let vk = kb.vkCode as u16;
 
+        let game_pass = GAME_PASSTHROUGH.load(Ordering::Relaxed);
+
+        // Intercept Alt+Tab cleanly on desktop (and pass 100% natively in fullscreen games).
+        let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
+        let alt = (kb.flags.0 & LLKHF_ALTDOWN.0) != 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0;
+        let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
+        let mut alt_tab_state = ALT_TAB_ACTIVE.load(Ordering::SeqCst);
+        if let Some((ev, consume)) = classify_alt_tab_key(
+            kb.vkCode,
+            is_down,
+            is_up,
+            ctrl,
+            alt,
+            shift,
+            game_pass,
+            &mut alt_tab_state,
+        ) {
+            ALT_TAB_ACTIVE.store(alt_tab_state, Ordering::SeqCst);
+            if let Ok(guard) = tx_slot().try_lock() {
+                if let Some(ref tx) = *guard {
+                    let _ = tx.send(ev);
+                }
+            }
+            if consume {
+                return LRESULT(1);
+            }
+        } else {
+            ALT_TAB_ACTIVE.store(alt_tab_state, Ordering::SeqCst);
+        }
+
         // Intercept standalone Windows key tap ONLY when NOT in a fullscreen game, so pressing
         // Win inside Valorant/fullscreen games behaves 100% natively like Windows!
-        if !GAME_PASSTHROUGH.load(Ordering::Relaxed) {
+        if !game_pass {
             if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
                 if is_down {
                     if !WIN_KEY_DOWN.swap(true, Ordering::SeqCst) {
@@ -226,13 +352,26 @@ unsafe extern "system" fn low_level_keyboard_proc(
         }
 
         if is_down {
-            let ctrl = GetAsyncKeyState(VK_CONTROL.0 as i32) < 0;
-            let alt =
-                (kb.flags.0 & LLKHF_ALTDOWN.0) != 0 || GetAsyncKeyState(VK_MENU.0 as i32) < 0;
-            let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
             let capture = CAPTURE_TEXT.load(Ordering::Relaxed);
+            let caps_lock = (GetKeyState(VK_CAPITAL.0 as i32) & 1) != 0;
 
-            if let Some(ev) = classify_key(kb.vkCode, ctrl, alt, shift, capture) {
+            if !capture
+                && !ctrl
+                && !alt
+                && kb.vkCode == VK_ESCAPE.0 as u32
+                && CAPTURE_ESCAPE.load(Ordering::Relaxed)
+            {
+                if let Ok(guard) = tx_slot().try_lock() {
+                    if let Some(ref tx) = *guard {
+                        let _ = tx.send(HotkeyEvent::KeyEscape);
+                    }
+                }
+                return LRESULT(1);
+            }
+
+            if let Some(ev) =
+                classify_key_with_caps(kb.vkCode, ctrl, alt, shift, caps_lock, capture)
+            {
                 // Non-blocking try_lock + channel send guarantees 0ms latency in games.
                 if let Ok(guard) = tx_slot().try_lock() {
                     if let Some(ref tx) = *guard {
@@ -294,12 +433,23 @@ impl KeyboardHookHandle {
     }
 
     /// Enables or disables typing capture (`KeyChar`/`KeyBackspace`/`KeyEnter`/`KeyEscape`)
-    /// when Spotlight, Gaming Reply, or Lockscreen is active.
+    /// when Spotlight, Gaming Reply, Native Apps, or Lockscreen is active.
     pub fn set_text_capture(&self, enabled: bool) {
         CAPTURE_TEXT.store(enabled, Ordering::Relaxed);
     }
 
-    /// Passes standalone `Win` key straight through to Windows when a fullscreen game is active.
+    /// Enables standalone `Esc` capture when any non-typing popover (Start Menu, Control Center,
+    /// Notch, Clock, Customize, Notifications) is open.
+    pub fn set_escape_capture(&self, enabled: bool) {
+        CAPTURE_ESCAPE.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Syncs the hook's `Alt+Tab` session flag with `AltTabSwitcher.open`.
+    pub fn set_alt_tab_active(&self, active: bool) {
+        ALT_TAB_ACTIVE.store(active, Ordering::SeqCst);
+    }
+
+    /// Passes standalone `Win` and `Alt+Tab` straight through to Windows when a fullscreen game is active.
     pub fn set_game_passthrough(&self, enabled: bool) {
         GAME_PASSTHROUGH.store(enabled, Ordering::Relaxed);
     }
@@ -308,6 +458,8 @@ impl KeyboardHookHandle {
 impl Drop for KeyboardHookHandle {
     fn drop(&mut self) {
         CAPTURE_TEXT.store(false, Ordering::Relaxed);
+        CAPTURE_ESCAPE.store(false, Ordering::Relaxed);
+        ALT_TAB_ACTIVE.store(false, Ordering::SeqCst);
         if self.thread_id != 0 {
             unsafe {
                 let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
@@ -340,6 +492,10 @@ mod tests {
         assert_eq!(
             classify_key(b'C' as u32, true, true, false, false),
             Some(HotkeyEvent::ToggleControlCenter)
+        );
+        assert_eq!(
+            classify_key(b'H' as u32, true, true, false, false),
+            Some(HotkeyEvent::HideActiveApp)
         );
         assert_eq!(
             classify_key(b'R' as u32, true, true, true, false),
@@ -387,5 +543,121 @@ mod tests {
             classify_key(VK_DOWN.0 as u32, false, false, false, true),
             Some(HotkeyEvent::KeyDown)
         );
+        assert_eq!(
+            classify_key(VK_LEFT.0 as u32, false, false, false, true),
+            Some(HotkeyEvent::KeyLeft)
+        );
+        assert_eq!(
+            classify_key(VK_RIGHT.0 as u32, false, false, false, true),
+            Some(HotkeyEvent::KeyRight)
+        );
+        assert_eq!(
+            classify_key(VK_HOME.0 as u32, false, false, false, true),
+            Some(HotkeyEvent::KeyHome)
+        );
+        assert_eq!(
+            classify_key(VK_END.0 as u32, false, false, false, true),
+            Some(HotkeyEvent::KeyEnd)
+        );
+        assert_eq!(
+            classify_key(b'V' as u32, true, false, false, true),
+            Some(HotkeyEvent::KeyPaste)
+        );
+        assert_eq!(
+            classify_key(b'Z' as u32, true, false, false, true),
+            Some(HotkeyEvent::KeyUndo)
+        );
+        assert_eq!(
+            classify_key(b'S' as u32, true, false, false, true),
+            Some(HotkeyEvent::KeySave)
+        );
+    }
+
+    #[test]
+    fn caps_lock_and_oem_punctuation_map_cleanly() {
+        assert_eq!(
+            classify_key_with_caps(b'A' as u32, false, false, false, true, true),
+            Some(HotkeyEvent::KeyChar('A'))
+        );
+        assert_eq!(
+            classify_key_with_caps(b'A' as u32, false, false, true, true, true),
+            Some(HotkeyEvent::KeyChar('a'))
+        );
+        assert_eq!(
+            classify_key(VK_OEM_1.0 as u32, false, false, false, true),
+            Some(HotkeyEvent::KeyChar(';'))
+        );
+        assert_eq!(
+            classify_key(VK_OEM_1.0 as u32, false, false, true, true),
+            Some(HotkeyEvent::KeyChar(':'))
+        );
+        assert_eq!(
+            classify_key(VK_OEM_3.0 as u32, false, false, true, true),
+            Some(HotkeyEvent::KeyChar('~'))
+        );
+        assert_eq!(
+            classify_key(VK_OEM_4.0 as u32, false, false, false, true),
+            Some(HotkeyEvent::KeyChar('['))
+        );
+        assert_eq!(
+            classify_key(VK_OEM_5.0 as u32, false, false, false, true),
+            Some(HotkeyEvent::KeyChar('\\'))
+        );
+        assert_eq!(
+            classify_key(VK_OEM_6.0 as u32, false, false, true, true),
+            Some(HotkeyEvent::KeyChar('}'))
+        );
+        assert_eq!(
+            classify_key(VK_OEM_7.0 as u32, false, false, true, true),
+            Some(HotkeyEvent::KeyChar('"'))
+        );
+    }
+
+    #[test]
+    fn alt_tab_state_machine_and_game_passthrough() {
+        let mut active = false;
+        // Fullscreen game passes Alt+Tab straight through natively.
+        assert_eq!(
+            classify_alt_tab_key(VK_TAB.0 as u32, true, false, false, true, false, true, &mut active),
+            None
+        );
+        assert!(!active);
+
+        // Desktop Alt+Tab opens and steps forward.
+        assert_eq!(
+            classify_alt_tab_key(VK_TAB.0 as u32, true, false, false, true, false, false, &mut active),
+            Some((HotkeyEvent::AltTabNext, true))
+        );
+        assert!(active);
+
+        // Shift+Alt+Tab steps backward.
+        assert_eq!(
+            classify_alt_tab_key(VK_TAB.0 as u32, true, false, false, true, true, false, &mut active),
+            Some((HotkeyEvent::AltTabPrev, true))
+        );
+        assert!(active);
+
+        // Q closes selected window while staying open.
+        assert_eq!(
+            classify_alt_tab_key(b'Q' as u32, true, false, false, true, false, false, &mut active),
+            Some((HotkeyEvent::AltTabCloseSelected, true))
+        );
+        assert!(active);
+
+        // Releasing Alt commits without swallowing key-up.
+        assert_eq!(
+            classify_alt_tab_key(VK_LMENU.0 as u32, false, true, false, false, false, false, &mut active),
+            Some((HotkeyEvent::AltTabCommit, false))
+        );
+        assert!(!active);
+
+        // Esc cancels active switcher.
+        let _ = classify_alt_tab_key(VK_TAB.0 as u32, true, false, false, true, false, false, &mut active);
+        assert!(active);
+        assert_eq!(
+            classify_alt_tab_key(VK_ESCAPE.0 as u32, true, false, false, true, false, false, &mut active),
+            Some((HotkeyEvent::KeyEscape, true))
+        );
+        assert!(!active);
     }
 }

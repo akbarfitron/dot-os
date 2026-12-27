@@ -36,6 +36,8 @@ pub struct AltTabSwitcher {
     pub open: bool,
     pub windows: Vec<SwitcherWindow>,
     pub selected_idx: usize,
+    pub hovered_slot: Option<usize>,
+    pub hovered_close_slot: Option<usize>,
     pub anim: Spring1D,
     screen_w: u32,
     screen_h: u32,
@@ -47,6 +49,8 @@ impl AltTabSwitcher {
             open: false,
             windows: Vec::new(),
             selected_idx: 0,
+            hovered_slot: None,
+            hovered_close_slot: None,
             anim: Spring1D::new(0.0),
             screen_w,
             screen_h,
@@ -113,7 +117,42 @@ impl AltTabSwitcher {
 
     pub fn close(&mut self) {
         self.open = false;
+        self.hovered_slot = None;
+        self.hovered_close_slot = None;
         self.anim.set_target(0.0);
+    }
+
+    pub fn on_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        let mut next_slot = None;
+        let mut next_close = None;
+        if self.open && !self.windows.is_empty() {
+            let (px, py, pw, _) = self.panel_rect();
+            let start = self.visible_slice_start();
+            let count = self.windows.len().saturating_sub(start).min(5);
+            let gap = 14.0;
+            let cw = ((pw - 56.0) - gap * 4.0) / 5.0;
+            let cy = py + 68.0;
+            let ch = 214.0;
+            if y >= cy && y <= cy + ch {
+                for i in 0..count {
+                    let cx = px + 28.0 + i as f32 * (cw + gap);
+                    if x >= cx && x <= cx + cw {
+                        next_slot = Some(i);
+                        if x >= cx + cw - 30.0 && y <= cy + 34.0 {
+                            next_close = Some(i);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if next_slot != self.hovered_slot || next_close != self.hovered_close_slot {
+            self.hovered_slot = next_slot;
+            self.hovered_close_slot = next_close;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -186,12 +225,14 @@ impl AltTabSwitcher {
             let Ok(bg) = dc.CreateSolidColorBrush(&hex_color(0x09090D, 0.94 * alpha), None) else { return };
             let Ok(border) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.24 * alpha), None) else { return };
             let Ok(card_dark) = dc.CreateSolidColorBrush(&hex_color(0x131318, alpha), None) else { return };
+            let Ok(card_hover) = dc.CreateSolidColorBrush(&hex_color(0x1D1D25, alpha), None) else { return };
             let Ok(prev_dark) = dc.CreateSolidColorBrush(&hex_color(0x0A0A0D, alpha), None) else { return };
             let Ok(pill_dark) = dc.CreateSolidColorBrush(&hex_color(0x17171D, alpha), None) else { return };
             let Ok(white) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, alpha), None) else { return };
             let Ok(black) = dc.CreateSolidColorBrush(&hex_color(0x000000, alpha), None) else { return };
             let Ok(muted) = dc.CreateSolidColorBrush(&hex_color(0x9CA3AF, alpha), None) else { return };
             let Ok(dim) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.10 * alpha), None) else { return };
+            let Ok(hover_rim) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.45 * alpha), None) else { return };
             let Ok(red) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, alpha), None) else { return };
 
             let rr = D2D1_ROUNDED_RECT {
@@ -235,34 +276,73 @@ impl AltTabSwitcher {
             for (slot, win) in self.windows.iter().skip(start).take(5).enumerate() {
                 let real_idx = start + slot;
                 let active = real_idx == self.selected_idx;
+                let hovered = self.hovered_slot == Some(slot);
+                let close_hovered = self.hovered_close_slot == Some(slot);
                 let cx = px + 28.0 + slot as f32 * (cw + gap);
                 let cr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F { left: cx, top: cy, right: cx + cw, bottom: cy + ch },
                     radiusX: 22.0,
                     radiusY: 22.0,
                 };
-                dc.FillRoundedRectangle(&cr, if active { &white } else { &card_dark });
-                dc.DrawRoundedRectangle(&cr, if active { &red } else { &border }, if active { 2.0 } else { 1.0 }, None);
+                dc.FillRoundedRectangle(
+                    &cr,
+                    if active {
+                        &white
+                    } else if hovered {
+                        &card_hover
+                    } else {
+                        &card_dark
+                    },
+                );
+                dc.DrawRoundedRectangle(
+                    &cr,
+                    if active {
+                        &red
+                    } else if hovered {
+                        &hover_rim
+                    } else {
+                        &border
+                    },
+                    if active { 2.0 } else if hovered { 1.4 } else { 1.0 },
+                    None,
+                );
 
                 // App icon circle top-left
                 let icx = cx + 27.0;
                 let icy = cy + 27.0;
                 dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: icx, y: icy }, radiusX: 15.0, radiusY: 15.0 }, if active { &black } else { &pill_dark });
-                svgs.draw_icon(dc, &win.icon_svg, icx - 8.5, icy - 8.5, 17.0, "#FFFFFF");
+                svgs.draw_icon_alpha(dc, &win.icon_svg, icx - 8.5, icy - 8.5, 17.0, "#FFFFFF", alpha);
 
                 // Title & exe
                 if let Some(ref fmt) = title_fmt {
                     let short_t: String = win.title.chars().take(16).collect();
                     let tu: Vec<u16> = short_t.encode_utf16().collect();
-                    ID2D1RenderTarget::DrawText(dc, &tu, fmt, &D2D_RECT_F { left: cx + 48.0, top: cy + 12.0, right: cx + cw - 28.0, bottom: cy + 28.0 }, if active { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ID2D1RenderTarget::DrawText(dc, &tu, fmt, &D2D_RECT_F { left: cx + 48.0, top: cy + 12.0, right: cx + cw - 30.0, bottom: cy + 28.0 }, if active { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 if let Some(ref fmt) = sub_fmt {
                     let su: Vec<u16> = win.exe_name.encode_utf16().collect();
-                    ID2D1RenderTarget::DrawText(dc, &su, fmt, &D2D_RECT_F { left: cx + 48.0, top: cy + 29.0, right: cx + cw - 26.0, bottom: cy + 43.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    ID2D1RenderTarget::DrawText(dc, &su, fmt, &D2D_RECT_F { left: cx + 48.0, top: cy + 29.0, right: cx + cw - 28.0, bottom: cy + 43.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
-                if let Some(ref fmt) = tag_fmt {
+                if close_hovered {
+                    dc.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: cx + cw - 16.0, y: cy + 20.0 },
+                            radiusX: 10.0,
+                            radiusY: 10.0,
+                        },
+                        &red,
+                    );
+                }
+                if let Ok(close_fmt) = fonts.format(FONT_MONO, 10.5, true, true) {
                     let xu: Vec<u16> = "×".encode_utf16().collect();
-                    ID2D1RenderTarget::DrawText(dc, &xu, fmt, &D2D_RECT_F { left: cx + cw - 22.0, top: cy + 12.0, right: cx + cw - 8.0, bottom: cy + 28.0 }, if active { &black } else { &muted }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    let x_brush = if close_hovered {
+                        &white
+                    } else if active {
+                        &black
+                    } else {
+                        &muted
+                    };
+                    ID2D1RenderTarget::DrawText(dc, &xu, &close_fmt, &D2D_RECT_F { left: cx + cw - 26.0, top: cy + 10.0, right: cx + cw - 6.0, bottom: cy + 30.0 }, x_brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
 
                 // Wireframe preview card + center SVG icon
@@ -273,7 +353,7 @@ impl AltTabSwitcher {
                 };
                 dc.FillRoundedRectangle(&pr, &prev_dark);
                 dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx + 22.0, top: cy + 64.0, right: cx + cw - 22.0, bottom: cy + 74.0 }, radiusX: 5.0, radiusY: 5.0 }, &dim);
-                svgs.draw_icon(dc, &win.icon_svg, cx + cw * 0.5 - 16.0, cy + 102.0, 32.0, "#FFFFFF");
+                svgs.draw_icon_alpha(dc, &win.icon_svg, cx + cw * 0.5 - 16.0, cy + 102.0, 32.0, "#FFFFFF", alpha);
 
                 // Bottom status indicator
                 dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx + 17.0, y: cy + 191.0 }, radiusX: 3.0, radiusY: 3.0 }, if active { &red } else { &dim });

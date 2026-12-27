@@ -13,12 +13,22 @@ use crate::config::{LockClockStyle, COLOR_NOTHING_RED};
 use crate::gpu::{hex_color, rgba_f, FontPalette, SvgIconCache, FONT_MONO, FONT_NDOT, FONT_SERIF};
 use crate::motion::{DotMatrixRipple, Spring1D};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockscreenAction {
+    None,
+    CycleClockStyle,
+    OpenNotes,
+    OpenGallery,
+    Unlock,
+}
+
 #[derive(Debug, Clone)]
 pub struct LockscreenOverlay {
     pub locked: bool,
     pub clock_style: LockClockStyle,
     pub opacity: Spring1D,
     pub unlock_ripple: DotMatrixRipple,
+    pub hovered_zone: LockscreenAction,
 }
 
 impl LockscreenOverlay {
@@ -28,16 +38,19 @@ impl LockscreenOverlay {
             clock_style: style,
             opacity: Spring1D::new(0.0),
             unlock_ripple: DotMatrixRipple::new(),
+            hovered_zone: LockscreenAction::None,
         }
     }
 
     pub fn lock(&mut self) {
         self.locked = true;
+        self.hovered_zone = LockscreenAction::None;
         self.opacity.set_target(1.0);
     }
 
     pub fn trigger_unlock(&mut self) {
         self.unlock_ripple.trigger();
+        self.hovered_zone = LockscreenAction::None;
         self.opacity.set_target(0.0);
     }
 
@@ -47,6 +60,66 @@ impl LockscreenOverlay {
             LockClockStyle::DotMatrix => LockClockStyle::Micrographics,
             LockClockStyle::Micrographics => LockClockStyle::EditorialSerif,
         };
+    }
+
+    fn date_badge_rect(screen_w: u32) -> (f32, f32, f32, f32) {
+        let cx = screen_w as f32 * 0.5;
+        let pill_w = 276.0;
+        let pill_h = 34.0;
+        (cx - pill_w * 0.5, 56.0, pill_w, pill_h)
+    }
+
+    fn shortcut_centers(screen_w: u32, screen_h: u32) -> ((f32, f32), (f32, f32)) {
+        let sw = screen_w as f32;
+        let sh = screen_h as f32;
+        let y = (sh - 68.0).max(40.0);
+        ((68.0, y), ((sw - 68.0).max(120.0), y))
+    }
+
+    pub fn on_mouse_move(&mut self, x: f32, y: f32, screen_w: u32, screen_h: u32) -> bool {
+        let next = if !self.locked {
+            LockscreenAction::None
+        } else {
+            let (bx, by, bw, bh) = Self::date_badge_rect(screen_w);
+            let ((nx, ny), (gx, gy)) = Self::shortcut_centers(screen_w, screen_h);
+            if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                LockscreenAction::CycleClockStyle
+            } else if (x - nx).hypot(y - ny) <= 28.0 {
+                LockscreenAction::OpenNotes
+            } else if (x - gx).hypot(y - gy) <= 28.0 {
+                LockscreenAction::OpenGallery
+            } else {
+                LockscreenAction::None
+            }
+        };
+        if next != self.hovered_zone {
+            self.hovered_zone = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn hit_test_click(&mut self, x: f32, y: f32, screen_w: u32, screen_h: u32) -> LockscreenAction {
+        if !self.locked {
+            return LockscreenAction::None;
+        }
+        let (bx, by, bw, bh) = Self::date_badge_rect(screen_w);
+        if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+            self.cycle_clock_style();
+            return LockscreenAction::CycleClockStyle;
+        }
+        let ((nx, ny), (gx, gy)) = Self::shortcut_centers(screen_w, screen_h);
+        if (x - nx).hypot(y - ny) <= 28.0 {
+            self.trigger_unlock();
+            return LockscreenAction::OpenNotes;
+        }
+        if (x - gx).hypot(y - gy) <= 28.0 {
+            self.trigger_unlock();
+            return LockscreenAction::OpenGallery;
+        }
+        self.trigger_unlock();
+        LockscreenAction::Unlock
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -134,22 +207,27 @@ impl LockscreenOverlay {
                 y += step;
             }
 
-            // Top Micrographics badges: SUN [27] (DEC) 24°C
+            // Top Micrographics badges: SUN [27] (DEC) 24°C (click cycles clock style)
             if let Ok(badge_fmt) = fonts.format(FONT_MONO, 12.5, true, true) {
-                let pill_w = 276.0;
-                let pill_h = 34.0;
+                let (bx, by, pill_w, pill_h) = Self::date_badge_rect(screen_w);
+                let badge_hovered = self.hovered_zone == LockscreenAction::CycleClockStyle;
                 let pill_rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
-                        left: cx - pill_w * 0.5,
-                        top: 56.0,
-                        right: cx + pill_w * 0.5,
-                        bottom: 56.0 + pill_h,
+                        left: bx,
+                        top: by,
+                        right: bx + pill_w,
+                        bottom: by + pill_h,
                     },
                     radiusX: 17.0,
                     radiusY: 17.0,
                 };
                 dc.FillRoundedRectangle(&pill_rr, &badge_brush);
-                dc.DrawRoundedRectangle(&pill_rr, &rim_brush, 1.0, None);
+                dc.DrawRoundedRectangle(
+                    &pill_rr,
+                    if badge_hovered { &red_brush } else { &rim_brush },
+                    if badge_hovered { 1.5 } else { 1.0 },
+                    None,
+                );
 
                 let red_dot = D2D1_ELLIPSE {
                     point: D2D_POINT_2F {
@@ -198,20 +276,19 @@ impl LockscreenOverlay {
                 );
             }
 
-            if self.clock_style == LockClockStyle::Micrographics {
-                if let Ok(micro_fmt) = fonts.format(FONT_MONO, 12.0, false, true) {
-                    let sub_y = sh * 0.28 + 170.0;
-                    draw_text(
-                        dc,
-                        "NOTHING OS  •  PRESS ANY KEY TO UNLOCK",
-                        &micro_fmt,
-                        &muted_brush,
-                        0.0,
-                        sub_y,
-                        sw,
-                        sub_y + 24.0,
-                    );
-                }
+            // Subtle unlock hint shown cleanly across all 3 clock styles
+            if let Ok(micro_fmt) = fonts.format(FONT_MONO, 11.5, false, true) {
+                let sub_y = sh * 0.28 + 174.0;
+                draw_text(
+                    dc,
+                    "NOTHING OS  •  KLIK / TEKAN TOMBOL UNTUK BUKA  •  KLIK TANGGAL: GANTI JAM",
+                    &micro_fmt,
+                    &muted_brush,
+                    0.0,
+                    sub_y,
+                    sw,
+                    sub_y + 24.0,
+                );
             }
 
             // Animated dot-ripple ring at bottom center
@@ -243,22 +320,36 @@ impl LockscreenOverlay {
                     }
                 }
             }
-            let _ = svgs.draw_icon(dc, "lock", cx - 10.0, ripple_cy - 10.0, 20.0, "#FFFFFF");
+            let _ = svgs.draw_icon_alpha(dc, "lock", cx - 10.0, ripple_cy - 10.0, 20.0, "#FFFFFF", a);
 
             // Bottom-left (notes.svg) & bottom-right (gallery.svg) circular shortcuts
-            let shortcut_y = (sh - 68.0).max(40.0);
-            for (sx, icon_name) in [(68.0, "notes"), ((sw - 68.0).max(120.0), "gallery")] {
+            let ((nx, ny), (gx, gy)) = Self::shortcut_centers(screen_w, screen_h);
+            for ((sx, sy), icon_name, action) in [
+                ((nx, ny), "notes", LockscreenAction::OpenNotes),
+                ((gx, gy), "gallery", LockscreenAction::OpenGallery),
+            ] {
+                let hovered = self.hovered_zone == action;
                 let ell = D2D1_ELLIPSE {
-                    point: D2D_POINT_2F {
-                        x: sx,
-                        y: shortcut_y,
-                    },
+                    point: D2D_POINT_2F { x: sx, y: sy },
                     radiusX: 26.0,
                     radiusY: 26.0,
                 };
-                dc.FillEllipse(&ell, &badge_brush);
-                dc.DrawEllipse(&ell, &rim_brush, 1.0, None);
-                let _ = svgs.draw_icon(dc, icon_name, sx - 13.0, shortcut_y - 13.0, 26.0, "#FFFFFF");
+                dc.FillEllipse(&ell, if hovered { &white_brush } else { &badge_brush });
+                dc.DrawEllipse(
+                    &ell,
+                    if hovered { &red_brush } else { &rim_brush },
+                    if hovered { 1.6 } else { 1.0 },
+                    None,
+                );
+                let _ = svgs.draw_icon_alpha(
+                    dc,
+                    icon_name,
+                    sx - 13.0,
+                    sy - 13.0,
+                    26.0,
+                    if hovered { "#000000" } else { "#FFFFFF" },
+                    a,
+                );
             }
         }
     }
@@ -327,5 +418,25 @@ mod tests {
         assert!(!ls.locked);
         assert!(!ls.unlock_ripple.active);
         assert_eq!(ls.opacity.value, 0.0);
+    }
+
+    #[test]
+    fn lockscreen_hit_tests_date_badge_and_corner_shortcuts() {
+        let mut ls = LockscreenOverlay::new(LockClockStyle::EditorialSerif);
+        ls.lock();
+
+        // Top date badge cycles clock style without unlocking.
+        assert_eq!(ls.hit_test_click(960.0, 72.0, 1920, 1080), LockscreenAction::CycleClockStyle);
+        assert_eq!(ls.clock_style, LockClockStyle::DotMatrix);
+        assert!(ls.locked);
+
+        // Bottom-left Notes circle triggers unlock + OpenNotes.
+        assert_eq!(ls.hit_test_click(68.0, 1012.0, 1920, 1080), LockscreenAction::OpenNotes);
+        assert_eq!(ls.opacity.target, 0.0);
+
+        // Bottom-right Gallery circle triggers unlock + OpenGallery.
+        ls.lock();
+        assert_eq!(ls.hit_test_click(1852.0, 1012.0, 1920, 1080), LockscreenAction::OpenGallery);
+        assert_eq!(ls.opacity.target, 0.0);
     }
 }

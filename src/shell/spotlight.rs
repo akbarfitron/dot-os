@@ -183,6 +183,14 @@ fn format_math_value(val: f64) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpotlightAction {
+    None,
+    KeepOpen,
+    Launch(String),
+    CopyMath(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpotlightResult {
     pub label: String,
     pub subtitle: String,
@@ -199,6 +207,10 @@ pub struct SpotlightOverlay {
     pub anim: Spring1D,
     pub indexed_apps: Vec<PinnedApp>,
     pub selected_idx: usize,
+    pub scroll_offset: usize,
+    pub hovered_row: Option<usize>,
+    pub hovered_math: bool,
+    pub hovered_lib_idx: Option<usize>,
 }
 
 impl SpotlightOverlay {
@@ -231,6 +243,10 @@ impl SpotlightOverlay {
             anim: Spring1D::new(0.0),
             indexed_apps,
             selected_idx: 0,
+            scroll_offset: 0,
+            hovered_row: None,
+            hovered_math: false,
+            hovered_lib_idx: None,
         }
     }
 
@@ -240,6 +256,10 @@ impl SpotlightOverlay {
         self.query.clear();
         self.all_selected = false;
         self.selected_idx = 0;
+        self.scroll_offset = 0;
+        self.hovered_row = None;
+        self.hovered_math = false;
+        self.hovered_lib_idx = None;
         self.anim.set_target(1.0);
     }
 
@@ -249,12 +269,19 @@ impl SpotlightOverlay {
         self.query.clear();
         self.all_selected = false;
         self.selected_idx = 0;
+        self.scroll_offset = 0;
+        self.hovered_row = None;
+        self.hovered_math = false;
+        self.hovered_lib_idx = None;
         self.anim.set_target(1.0);
     }
 
     pub fn close(&mut self) {
         self.open = false;
         self.all_selected = false;
+        self.hovered_row = None;
+        self.hovered_math = false;
+        self.hovered_lib_idx = None;
         self.anim.set_target(0.0);
     }
 
@@ -289,6 +316,7 @@ impl SpotlightOverlay {
         if self.query.chars().count() < MAX_QUERY_CHARS {
             self.query.push(ch);
             self.selected_idx = 0;
+            self.scroll_offset = 0;
         }
     }
 
@@ -300,6 +328,7 @@ impl SpotlightOverlay {
             self.query.pop();
         }
         self.selected_idx = 0;
+        self.scroll_offset = 0;
     }
 
     pub fn delete(&mut self) {
@@ -307,20 +336,208 @@ impl SpotlightOverlay {
             self.query.clear();
             self.all_selected = false;
             self.selected_idx = 0;
+            self.scroll_offset = 0;
+        }
+    }
+
+    pub fn max_visible_rows(&self, screen_w: u32, screen_h: u32) -> usize {
+        let (_, my, _, modal_h) = self.modal_rect(screen_w, screen_h);
+        let mut content_y = my + 84.0;
+        if self.math_result().is_some() {
+            content_y += 84.0;
+        }
+        let row_h = 48.0;
+        (((my + modal_h - 16.0) - content_y) / row_h)
+            .floor()
+            .max(1.0) as usize
+    }
+
+    fn ensure_selection_visible(&mut self, max_rows: usize) {
+        let max_rows = max_rows.max(1);
+        if self.selected_idx < self.scroll_offset {
+            self.scroll_offset = self.selected_idx;
+        } else if self.selected_idx >= self.scroll_offset + max_rows {
+            self.scroll_offset = self.selected_idx + 1 - max_rows;
         }
     }
 
     pub fn select_prev(&mut self) {
         self.selected_idx = self.selected_idx.saturating_sub(1);
+        let max_rows = if self.math_result().is_some() { 4 } else { 6 };
+        self.ensure_selection_visible(max_rows);
     }
 
     pub fn select_next(&mut self) {
         let len = self.filtered_apps().len();
         if len == 0 {
             self.selected_idx = 0;
+            self.scroll_offset = 0;
         } else {
             self.selected_idx = (self.selected_idx + 1).min(len - 1);
+            let max_rows = if self.math_result().is_some() { 4 } else { 6 };
+            self.ensure_selection_visible(max_rows);
         }
+    }
+
+    pub fn scroll(&mut self, delta_rows: isize, screen_w: u32, screen_h: u32) -> bool {
+        if !self.open || (self.show_library && self.query.is_empty()) {
+            return false;
+        }
+        let total = self.filtered_apps().len();
+        let max_rows = self.max_visible_rows(screen_w, screen_h);
+        let max_scroll = total.saturating_sub(max_rows);
+        let next = if delta_rows < 0 {
+            self.scroll_offset.saturating_sub((-delta_rows) as usize)
+        } else {
+            (self.scroll_offset + delta_rows as usize).min(max_scroll)
+        };
+        if next != self.scroll_offset {
+            self.scroll_offset = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn on_mouse_move(&mut self, x: f32, y: f32, screen_w: u32, screen_h: u32) -> bool {
+        let mut next_row = None;
+        let mut next_math = false;
+        let mut next_lib = None;
+
+        if self.open {
+            let (mx, my, modal_w, modal_h) = self.modal_rect(screen_w, screen_h);
+            if x >= mx && x <= mx + modal_w && y >= my && y <= my + modal_h {
+                let mut content_y = my + 84.0;
+                if self.math_result().is_some() {
+                    if x >= mx + 20.0
+                        && x <= mx + modal_w - 20.0
+                        && y >= content_y
+                        && y <= content_y + 70.0
+                    {
+                        next_math = true;
+                    }
+                    content_y += 84.0;
+                }
+
+                let library_mode = self.show_library && self.query.is_empty();
+                if library_mode {
+                    let cols = 4usize;
+                    let rows = 3usize;
+                    let grid_x = mx + 28.0;
+                    let grid_w = modal_w - 56.0;
+                    let cell_w = grid_w / cols as f32;
+                    let cell_h = 112.0;
+                    if x >= grid_x && x <= grid_x + grid_w && y >= content_y {
+                        let col = ((x - grid_x) / cell_w) as isize;
+                        let row = ((y - content_y) / cell_h) as isize;
+                        if (0..cols as isize).contains(&col) && (0..rows as isize).contains(&row) {
+                            let idx = (row as usize) * cols + (col as usize);
+                            if idx < self.indexed_apps.len() {
+                                next_lib = Some(idx);
+                            }
+                        }
+                    }
+                } else {
+                    let max_rows = self.max_visible_rows(screen_w, screen_h);
+                    let row_h = 48.0;
+                    if x >= mx + 20.0 && x <= mx + modal_w - 20.0 && y >= content_y {
+                        let vis_idx = ((y - content_y) / row_h) as usize;
+                        if vis_idx < max_rows {
+                            let real_idx = self.scroll_offset + vis_idx;
+                            if real_idx < self.filtered_apps().len() {
+                                next_row = Some(real_idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if next_row != self.hovered_row
+            || next_math != self.hovered_math
+            || next_lib != self.hovered_lib_idx
+        {
+            self.hovered_row = next_row;
+            self.hovered_math = next_math;
+            self.hovered_lib_idx = next_lib;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn hit_test_click(
+        &mut self,
+        x: f32,
+        y: f32,
+        screen_w: u32,
+        screen_h: u32,
+    ) -> SpotlightAction {
+        if !self.open {
+            return SpotlightAction::None;
+        }
+        let (mx, my, modal_w, modal_h) = self.modal_rect(screen_w, screen_h);
+        if x < mx || x > mx + modal_w || y < my || y > my + modal_h {
+            return SpotlightAction::None;
+        }
+
+        // Top search bar pill -> keep Spotlight open for typing.
+        if y >= my + 16.0 && y <= my + 74.0 {
+            self.all_selected = false;
+            return SpotlightAction::KeepOpen;
+        }
+
+        let mut content_y = my + 84.0;
+        if let Some(val) = self.math_result() {
+            if x >= mx + 20.0
+                && x <= mx + modal_w - 20.0
+                && y >= content_y
+                && y <= content_y + 70.0
+            {
+                return SpotlightAction::CopyMath(format_math_value(val));
+            }
+            content_y += 84.0;
+        }
+
+        let library_mode = self.show_library && self.query.is_empty();
+        if library_mode {
+            let cols = 4usize;
+            let rows = 3usize;
+            let grid_x = mx + 28.0;
+            let grid_w = modal_w - 56.0;
+            let cell_w = grid_w / cols as f32;
+            let cell_h = 112.0;
+            if x >= grid_x && x <= grid_x + grid_w && y >= content_y {
+                let col = ((x - grid_x) / cell_w) as isize;
+                let row = ((y - content_y) / cell_h) as isize;
+                if (0..cols as isize).contains(&col) && (0..rows as isize).contains(&row) {
+                    let idx = (row as usize) * cols + (col as usize);
+                    if let Some(app) = self.indexed_apps.get(idx) {
+                        return SpotlightAction::Launch(app.target.clone());
+                    }
+                }
+            }
+            return SpotlightAction::KeepOpen;
+        }
+
+        let max_rows = self.max_visible_rows(screen_w, screen_h);
+        let row_h = 48.0;
+        if x >= mx + 20.0 && x <= mx + modal_w - 20.0 && y >= content_y {
+            let vis_idx = ((y - content_y) / row_h) as usize;
+            if vis_idx < max_rows {
+                let real_idx = self.scroll_offset + vis_idx;
+                let target = self
+                    .filtered_apps()
+                    .get(real_idx)
+                    .map(|app| app.target.clone());
+                if let Some(target) = target {
+                    self.selected_idx = real_idx;
+                    return SpotlightAction::Launch(target);
+                }
+            }
+        }
+
+        SpotlightAction::KeepOpen
     }
 
     pub fn modal_rect(&self, screen_w: u32, screen_h: u32) -> (f32, f32, f32, f32) {
@@ -372,8 +589,10 @@ impl SpotlightOverlay {
         let modal_rim = rgba_f(255, 255, 255, (0x28 as f32 / 255.0) * a);
         let pill_bg = rgba_f(22, 22, 27, 0.92 * a);
         let pill_rim = rgba_f(255, 255, 255, 0.14 * a);
-        let row_sel_bg = rgba_f(255, 255, 255, 0.10 * a);
+        let row_sel_bg = rgba_f(255, 255, 255, 0.12 * a);
+        let row_hover_bg = rgba_f(255, 255, 255, 0.06 * a);
         let badge_bg = rgba_f(20, 20, 24, 0.96 * a);
+        let badge_hover_bg = rgba_f(34, 34, 42, 0.98 * a);
         let white = hex_color(0xFFFFFF, a);
         let muted = hex_color(0xFFFFFF, 0.58 * a);
         let black = hex_color(0x000000, a);
@@ -395,7 +614,13 @@ impl SpotlightOverlay {
             let Ok(sel_brush) = dc.CreateSolidColorBrush(&row_sel_bg, None) else {
                 return;
             };
+            let Ok(hover_brush) = dc.CreateSolidColorBrush(&row_hover_bg, None) else {
+                return;
+            };
             let Ok(badge_brush) = dc.CreateSolidColorBrush(&badge_bg, None) else {
+                return;
+            };
+            let Ok(badge_hover_brush) = dc.CreateSolidColorBrush(&badge_hover_bg, None) else {
                 return;
             };
             let Ok(white_brush) = dc.CreateSolidColorBrush(&white, None) else {
@@ -524,9 +749,16 @@ impl SpotlightOverlay {
                     radiusY: 18.0,
                 };
                 dc.FillRoundedRectangle(&calc_rr, &white_brush);
+                if self.hovered_math {
+                    dc.DrawRoundedRectangle(&calc_rr, &red_brush, 2.0, None);
+                }
                 draw_text(
                     dc,
-                    "KALKULATOR INSTAN",
+                    if self.hovered_math {
+                        "KALKULATOR INSTAN  ·  KLIK UNTUK SALIN"
+                    } else {
+                        "KALKULATOR INSTAN"
+                    },
                     &calc_tag_fmt,
                     &red_brush,
                     calc_rr.rect.left + 18.0,
@@ -563,23 +795,41 @@ impl SpotlightOverlay {
                     let cx = grid_x + cell_w * (col as f32 + 0.5);
                     let cy = content_y + cell_h * (row as f32) + 42.0;
 
+                    let hovered = self.hovered_lib_idx == Some(idx);
                     let ell = D2D1_ELLIPSE {
                         point: D2D_POINT_2F { x: cx, y: cy },
                         radiusX: 30.0,
                         radiusY: 30.0,
                     };
-                    dc.FillEllipse(&ell, &badge_brush);
-                    dc.DrawEllipse(&ell, &pill_rim_brush, 1.0, None);
+                    dc.FillEllipse(
+                        &ell,
+                        if hovered {
+                            &white_brush
+                        } else {
+                            &badge_brush
+                        },
+                    );
+                    dc.DrawEllipse(
+                        &ell,
+                        if hovered {
+                            &red_brush
+                        } else {
+                            &pill_rim_brush
+                        },
+                        if hovered { 1.6 } else { 1.0 },
+                        None,
+                    );
 
                     let stem = icon_stem(&app.icon_svg);
                     let icon_sz = 30.0;
-                    let _ = svgs.draw_icon(
+                    let _ = svgs.draw_icon_alpha(
                         dc,
                         stem,
                         cx - icon_sz * 0.5,
                         cy - icon_sz * 0.5,
                         icon_sz,
-                        "#FFFFFF",
+                        if hovered { "#000000" } else { "#FFFFFF" },
+                        a,
                     );
 
                     draw_text(
@@ -594,27 +844,37 @@ impl SpotlightOverlay {
                     );
                 }
             } else {
-                // Filtered app match list with circular Nothing SVG icons
+                // Filtered app match list with circular Nothing SVG icons & viewport scrolling
                 let matches = self.filtered_apps();
+                let total = matches.len();
                 let row_h = 48.0;
-                let max_rows = (((my + modal_h - 16.0) - content_y) / row_h)
-                    .floor()
-                    .max(0.0) as usize;
+                let max_rows = self.max_visible_rows(screen_w, screen_h);
+                let start = self.scroll_offset.min(total.saturating_sub(max_rows));
 
-                for (idx, app) in matches.into_iter().take(max_rows).enumerate() {
-                    let ry = content_y + idx as f32 * row_h;
-                    if idx == self.selected_idx {
+                for (vis_idx, app) in matches.into_iter().skip(start).take(max_rows).enumerate() {
+                    let real_idx = start + vis_idx;
+                    let ry = content_y + vis_idx as f32 * row_h;
+                    let is_selected = real_idx == self.selected_idx;
+                    let is_hovered = self.hovered_row == Some(real_idx);
+
+                    if is_selected || is_hovered {
                         let sel_rr = D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
                                 left: mx + 20.0,
                                 top: ry + 2.0,
-                                right: mx + modal_w - 20.0,
+                                right: mx + modal_w - 26.0,
                                 bottom: ry + row_h - 2.0,
                             },
                             radiusX: 14.0,
                             radiusY: 14.0,
                         };
-                        dc.FillRoundedRectangle(&sel_rr, &sel_brush);
+                        dc.FillRoundedRectangle(
+                            &sel_rr,
+                            if is_selected { &sel_brush } else { &hover_brush },
+                        );
+                        if is_selected {
+                            dc.DrawRoundedRectangle(&sel_rr, &red_brush, 1.0, None);
+                        }
                     }
 
                     let cx = mx + 46.0;
@@ -624,18 +884,26 @@ impl SpotlightOverlay {
                         radiusX: 16.0,
                         radiusY: 16.0,
                     };
-                    dc.FillEllipse(&ell, &badge_brush);
+                    dc.FillEllipse(
+                        &ell,
+                        if is_hovered {
+                            &badge_hover_brush
+                        } else {
+                            &badge_brush
+                        },
+                    );
                     dc.DrawEllipse(&ell, &pill_rim_brush, 1.0, None);
 
                     let stem = icon_stem(&app.icon_svg);
                     let icon_sz = 18.0;
-                    let _ = svgs.draw_icon(
+                    let _ = svgs.draw_icon_alpha(
                         dc,
                         stem,
                         cx - icon_sz * 0.5,
                         cy - icon_sz * 0.5,
                         icon_sz,
                         "#FFFFFF",
+                        a,
                     );
 
                     draw_text(
@@ -645,7 +913,7 @@ impl SpotlightOverlay {
                         &white_brush,
                         mx + 74.0,
                         ry + 4.0,
-                        mx + modal_w - 160.0,
+                        mx + modal_w - 164.0,
                         ry + row_h - 4.0,
                     );
                     draw_text(
@@ -653,11 +921,32 @@ impl SpotlightOverlay {
                         &app.target,
                         &sub_fmt,
                         &muted_brush,
-                        mx + modal_w - 156.0,
+                        mx + modal_w - 160.0,
                         ry + 4.0,
-                        mx + modal_w - 30.0,
+                        mx + modal_w - 34.0,
                         ry + row_h - 4.0,
                     );
+                }
+
+                // Sleek scrollbar indicator when results exceed viewport
+                if total > max_rows {
+                    let track_top = content_y + 4.0;
+                    let track_h = (max_rows as f32 * row_h - 8.0).max(24.0);
+                    let thumb_h = (track_h * (max_rows as f32 / total as f32)).clamp(20.0, track_h);
+                    let max_scroll = (total - max_rows).max(1) as f32;
+                    let ratio = (start as f32 / max_scroll).clamp(0.0, 1.0);
+                    let thumb_y = track_top + (track_h - thumb_h) * ratio;
+                    let sb_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: mx + modal_w - 14.0,
+                            top: thumb_y,
+                            right: mx + modal_w - 10.0,
+                            bottom: thumb_y + thumb_h,
+                        },
+                        radiusX: 2.0,
+                        radiusY: 2.0,
+                    };
+                    dc.FillRoundedRectangle(&sb_rr, &rim_brush);
                 }
             }
         }
@@ -669,41 +958,7 @@ fn icon_stem(icon_svg: &str) -> &str {
 }
 
 fn guess_svg_for_name(lower_name: &str) -> &'static str {
-    if lower_name.contains("edge") || lower_name.contains("chrome") || lower_name.contains("firefox")
-    {
-        "browser.svg"
-    } else if lower_name.contains("calc") {
-        "calculator.svg"
-    } else if lower_name.contains("calendar") {
-        "calendar.svg"
-    } else if lower_name.contains("clock") {
-        "clock.svg"
-    } else if lower_name.contains("discord") {
-        "discord.svg"
-    } else if lower_name.contains("figma") {
-        "figma.svg"
-    } else if lower_name.contains("photo") || lower_name.contains("gallery") {
-        "gallery.svg"
-    } else if lower_name.contains("music") || lower_name.contains("spotify") {
-        "music.svg"
-    } else if lower_name.contains("note") {
-        "notes.svg"
-    } else if lower_name.contains("setting") {
-        "settings.svg"
-    } else if lower_name.contains("steam") {
-        "steam.svg"
-    } else if lower_name.contains("terminal")
-        || lower_name.contains("powershell")
-        || lower_name.contains("cmd")
-    {
-        "terminal.svg"
-    } else if lower_name.contains("weather") {
-        "weather.svg"
-    } else if lower_name.contains("whatsapp") {
-        "whatsapp.svg"
-    } else {
-        "files.svg"
-    }
+    crate::shell::dock::map_shortcut_name_to_svg(lower_name)
 }
 
 fn scan_start_menu_dir(
@@ -895,5 +1150,71 @@ mod tests {
         spot.delete();
         assert!(!spot.all_selected);
         assert!(spot.query.is_empty());
+    }
+
+    #[test]
+    fn spotlight_hit_tests_search_math_rows_and_scrolls_viewport() {
+        let cfg = AppConfig::default();
+        let mut spot = SpotlightOverlay::new(&cfg);
+        spot.open_search();
+        let (mx, my, mw, _) = spot.modal_rect(1920, 1080);
+
+        // Clicking search bar keeps Spotlight open without launching row 0.
+        assert_eq!(
+            spot.hit_test_click(mx + mw * 0.5, my + 42.0, 1920, 1080),
+            SpotlightAction::KeepOpen
+        );
+
+        // Clicking row 3 launches row 3's actual target (not row 0).
+        let expected_row3 = spot.filtered_apps()[3].target.clone();
+        assert_eq!(
+            spot.hit_test_click(mx + 120.0, my + 84.0 + 3.0 * 48.0 + 24.0, 1920, 1080),
+            SpotlightAction::Launch(expected_row3)
+        );
+
+        // Typing math expression -> clicking math card returns CopyMath.
+        for ch in "25 * 4".chars() {
+            spot.type_char(ch);
+        }
+        assert_eq!(
+            spot.hit_test_click(mx + 120.0, my + 84.0 + 30.0, 1920, 1080),
+            SpotlightAction::CopyMath("100".to_string())
+        );
+
+        // Scrolling down shifts visible rows cleanly.
+        spot.open_search();
+        for _ in 0..8 {
+            spot.select_next();
+        }
+        assert!(spot.scroll_offset > 0);
+        assert!(spot.selected_idx >= spot.scroll_offset);
+        assert!(spot.selected_idx < spot.scroll_offset + spot.max_visible_rows(1920, 1080));
+
+        // Library mode clicks the exact 4x3 cell.
+        spot.open_with_library();
+        let expected_cell5 = spot.indexed_apps[5].target.clone();
+        let (lmx, lmy, lmw, _) = spot.modal_rect(1920, 1080);
+        let cell_w = (lmw - 56.0) / 4.0;
+        let cx = lmx + 28.0 + cell_w * 1.5; // col 1
+        let cy = lmy + 84.0 + 112.0 + 50.0; // row 1 -> idx 5
+        assert_eq!(
+            spot.hit_test_click(cx, cy, 1920, 1080),
+            SpotlightAction::Launch(expected_cell5)
+        );
+    }
+
+    #[test]
+    fn spotlight_icon_mapper_uses_full_53_svg_catalog() {
+        assert_eq!(guess_svg_for_name("adobe photoshop 2027"), "photoshop.svg");
+        assert_eq!(guess_svg_for_name("valorant"), "valorant.svg");
+        assert_eq!(guess_svg_for_name("blender"), "blender.svg");
+        assert_eq!(guess_svg_for_name("vlc media player"), "vlc_media.svg");
+        assert_eq!(guess_svg_for_name("7-zip file manager"), "archive_7zip.svg");
+        assert_eq!(guess_svg_for_name("git bash"), "git.svg");
+        assert_eq!(guess_svg_for_name("python 3.12"), "python.svg");
+        assert_eq!(guess_svg_for_name("google chrome"), "chrome.svg");
+        assert_eq!(guess_svg_for_name("mozilla firefox"), "firefox.svg");
+        assert_eq!(guess_svg_for_name("snipping tool"), "snipping_tool.svg");
+        assert_eq!(guess_svg_for_name("microsoft store"), "microsoft_store.svg");
     }
 }

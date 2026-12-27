@@ -1,5 +1,7 @@
 //! Dark Transparent Glass Dock with 144Hz interruptible spring magnification and 3px gaming auto-hide.
 
+use std::path::Path;
+
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext5, ID2D1RenderTarget, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
@@ -17,6 +19,7 @@ const BASE_ICON_DIAM: f32 = 48.0;
 const ICON_GAP: f32 = 10.0;
 const BASE_SLOT_PITCH: f32 = BASE_ICON_DIAM + ICON_GAP;
 const DOCK_PAD_X: f32 = 18.0;
+const DOCK_FULL_H: f32 = 76.0;
 const DOCK_CORNER_RADIUS: f32 = 28.0;
 const DOCK_BOTTOM_MARGIN: f32 = 12.0;
 const HANDLE_HIDE_THRESHOLD: f32 = 6.0;
@@ -49,10 +52,29 @@ pub struct DarkGlassDock {
 
 impl DarkGlassDock {
     pub fn new_headless(screen_w: u32, screen_h: u32, cfg: &AppConfig) -> Self {
-        let items = cfg
-            .pinned_apps
-            .iter()
-            .cloned()
+        Self::from_apps(screen_w, screen_h, cfg, cfg.pinned_apps.clone())
+    }
+
+    /// Scans the user's real Windows Taskbar pinned `.lnk` folder first, falling back to
+    /// `cfg.pinned_apps` only if empty.
+    pub fn new_with_taskbar_pins(screen_w: u32, screen_h: u32, cfg: &AppConfig) -> Self {
+        let real_pins = load_taskbar_pinned_apps();
+        let apps = if real_pins.is_empty() {
+            cfg.pinned_apps.clone()
+        } else {
+            real_pins
+        };
+        Self::from_apps(screen_w, screen_h, cfg, apps)
+    }
+
+    fn from_apps(
+        screen_w: u32,
+        screen_h: u32,
+        cfg: &AppConfig,
+        pinned: Vec<PinnedApp>,
+    ) -> Self {
+        let items = pinned
+            .into_iter()
             .map(|app| DockItemState {
                 app,
                 scale: Spring1D::new(1.0),
@@ -77,7 +99,7 @@ impl DarkGlassDock {
 
     pub fn dock_rect(&self) -> (f32, f32, f32, f32) {
         let vis = self.visibility.value.clamp(0.0, 1.0);
-        let h = self.visible_height();
+        let h = DOCK_FULL_H;
 
         let content_w: f32 = self
             .items
@@ -86,23 +108,40 @@ impl DarkGlassDock {
             .sum::<f32>()
             + (self.items.len().saturating_sub(1) as f32) * ICON_GAP;
         let full_w = (DOCK_PAD_X * 2.0 + content_w).max(HANDLE_W);
-        let w = HANDLE_W + (full_w - HANDLE_W) * vis;
 
-        let x = ((self.screen_w as f32) - w) * 0.5;
-        let y = (self.screen_h as f32) - h - (DOCK_BOTTOM_MARGIN * vis);
-        (x, y, w, h)
+        let x = ((self.screen_w as f32) - full_w) * 0.5;
+        let hidden_y = (self.screen_h as f32) + 8.0;
+        let shown_y = (self.screen_h as f32) - h - DOCK_BOTTOM_MARGIN;
+        let y = hidden_y + (shown_y - hidden_y) * vis;
+        (x, y, full_w, h)
+    }
+
+    /// Updates each dock item's `running` dot state from active window executable names.
+    /// Returns `true` if any running indicator changed.
+    pub fn update_running_apps(&mut self, running_exes: &[String]) -> bool {
+        let lowered: Vec<String> = running_exes.iter().map(|s| s.to_lowercase()).collect();
+        let mut changed = false;
+        for item in &mut self.items {
+            let is_running =
+                matches_running_app(&item.app.id, &item.app.label, &item.app.target, &lowered);
+            if item.running != is_running {
+                item.running = is_running;
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn step_animation(&mut self, dt: f32, cursor: Option<(f32, f32)>, fullscreen_game: bool) {
         let was_visible = self.visibility.target > 0.5;
         let center_x = self.screen_w as f32 * 0.5;
+        let stay_half_w = (self.dock_rect().2 * 0.5 + 36.0).max(360.0);
         let reveal_zone = cursor
             .map(|(cx, cy)| {
-                let in_center_x = (cx - center_x).abs() <= 360.0;
                 if was_visible {
-                    in_center_x && cy >= (self.screen_h as f32 - 98.0)
+                    (cx - center_x).abs() <= stay_half_w && cy >= (self.screen_h as f32 - 98.0)
                 } else {
-                    in_center_x && cy >= (self.screen_h as f32 - 6.0)
+                    (cx - center_x).abs() <= 360.0 && cy >= (self.screen_h as f32 - 6.0)
                 }
             })
             .unwrap_or(false);
@@ -188,15 +227,21 @@ impl DarkGlassDock {
     }
 
     pub fn render(&self, dc: &ID2D1DeviceContext5, fonts: &FontPalette, svgs: &SvgIconCache) {
+        // Completely hidden until mouse hovers bottom edge (true 100% fullscreen for apps).
+        let vis = self.visibility.value.clamp(0.0, 1.0);
+        if self.visible_height() <= HANDLE_HIDE_THRESHOLD || vis <= 0.02 {
+            return;
+        }
+
         let (r, g, b, _) = COLOR_DOCK_GLASS_RGBA;
-        let glass_color = rgba_f(r, g, b, self.dock_opacity);
-        let rim_color = hex_color(0xFFFFFF, 0x26 as f32 / 255.0);
-        let red_color = hex_color(COLOR_NOTHING_RED, 1.0);
-        let white_color = hex_color(0xFFFFFF, 1.0);
-        let dark_circle_color = hex_color(0x18181C, 0xD8 as f32 / 255.0);
-        let dark_glass_circle = hex_color(0x18181C, 0xA0 as f32 / 255.0);
-        let light_circle_color = hex_color(0xFFFFFF, 0.90);
-        let tooltip_bg_color = hex_color(0x0D0D10, 0.90);
+        let glass_color = rgba_f(r, g, b, self.dock_opacity * vis);
+        let rim_color = hex_color(0xFFFFFF, (0x26 as f32 / 255.0) * vis);
+        let red_color = hex_color(COLOR_NOTHING_RED, vis);
+        let white_color = hex_color(0xFFFFFF, vis);
+        let dark_circle_color = hex_color(0x18181C, (0xD8 as f32 / 255.0) * vis);
+        let dark_glass_circle = hex_color(0x18181C, (0xA0 as f32 / 255.0) * vis);
+        let light_circle_color = hex_color(0xFFFFFF, 0.90 * vis);
+        let tooltip_bg_color = hex_color(0x0D0D10, 0.90 * vis);
 
         unsafe {
             let Ok(glass_brush) = dc.CreateSolidColorBrush(&glass_color, None) else {
@@ -205,11 +250,6 @@ impl DarkGlassDock {
             let Ok(rim_brush) = dc.CreateSolidColorBrush(&rim_color, None) else {
                 return;
             };
-
-            // Completely hidden until mouse hovers bottom edge (true 100% fullscreen for apps).
-            if self.visible_height() <= HANDLE_HIDE_THRESHOLD {
-                return;
-            }
 
             let Ok(red_brush) = dc.CreateSolidColorBrush(&red_color, None) else {
                 return;
@@ -289,13 +329,14 @@ impl DarkGlassDock {
                     .icon_svg
                     .strip_suffix(".svg")
                     .unwrap_or(&item.app.icon_svg);
-                let _ = svgs.draw_icon(
+                let _ = svgs.draw_icon_alpha(
                     dc,
                     icon_stem,
                     cx - icon_size * 0.5,
                     cy - icon_size * 0.5,
                     icon_size,
                     tint_hex,
+                    vis,
                 );
 
                 // Nothing Red active dot under hovered or running icons.
@@ -354,6 +395,234 @@ impl DarkGlassDock {
             }
         }
     }
+}
+
+/// Maps a Windows `.lnk` display name (lowercased) to an authentic downloaded SVG in `assets/icons/`.
+pub fn map_shortcut_name_to_svg(lower: &str) -> &'static str {
+    if lower.contains("photoshop") {
+        "photoshop.svg"
+    } else if lower.contains("premiere") {
+        "premiere.svg"
+    } else if lower.contains("after effects") || lower.contains("afterfx") {
+        "after_effects.svg"
+    } else if lower.contains("illustrator") {
+        "illustrator.svg"
+    } else if lower.contains("lightroom") {
+        "lightroom.svg"
+    } else if lower.contains("creative cloud") {
+        "creative_cloud.svg"
+    } else if lower.contains("cinema 4d") || lower.contains("cinema4d") {
+        "cinema4d.svg"
+    } else if lower.contains("blender") {
+        "blender.svg"
+    } else if lower.contains("chrome") {
+        "chrome.svg"
+    } else if lower.contains("firefox") {
+        "firefox.svg"
+    } else if lower.contains("brave") || lower.contains("edge") || lower.contains("browser") || lower.contains("opera") {
+        "browser.svg"
+    } else if lower.contains("valorant") {
+        "valorant.svg"
+    } else if lower.contains("riot") {
+        "riot.svg"
+    } else if lower.contains("steam") {
+        "steam.svg"
+    } else if lower.contains("rockstar") {
+        "rockstar.svg"
+    } else if lower.contains("xbox") {
+        "xbox.svg"
+    } else if lower.contains("whatsapp") {
+        "whatsapp.svg"
+    } else if lower.contains("discord") {
+        "discord.svg"
+    } else if lower.contains("linkedin") {
+        "linkedin.svg"
+    } else if lower.contains("chatgpt") {
+        "chatgpt.svg"
+    } else if lower.contains("figma") {
+        "figma.svg"
+    } else if lower.contains("vlc") {
+        "vlc_media.svg"
+    } else if lower.contains("spotify") || lower.contains("music") {
+        "music.svg"
+    } else if lower.contains("photo") || lower.contains("gallery") {
+        "gallery.svg"
+    } else if lower.contains("calendar") || lower.contains("outlook") {
+        "calendar.svg"
+    } else if lower.contains("clock") {
+        "clock.svg"
+    } else if lower.contains("weather") {
+        "weather.svg"
+    } else if lower.contains("calc") || lower.contains("kalkulator") {
+        "calculator.svg"
+    } else if lower.contains("notepad") || lower.contains("notes") || lower.contains("catatan") {
+        "notes.svg"
+    } else if lower.contains("snipping") {
+        "snipping_tool.svg"
+    } else if lower.contains("recorder") {
+        "recorder.svg"
+    } else if lower.contains("store") {
+        "microsoft_store.svg"
+    } else if lower.contains("setting") || lower.contains("setelan") {
+        "settings.svg"
+    } else if lower.contains("nvidia") {
+        "nvidia.svg"
+    } else if lower.contains("cloudflare") || lower.contains("warp") {
+        "cloudflare.svg"
+    } else if lower.contains("tailscale") {
+        "tailscale.svg"
+    } else if lower.contains("teamviewer") {
+        "teamviewer.svg"
+    } else if lower.contains("7-zip") || lower.contains("7zip") {
+        "archive_7zip.svg"
+    } else if lower.contains("winrar") {
+        "winrar.svg"
+    } else if lower.contains("powershell") {
+        "powershell.svg"
+    } else if lower.contains("git") {
+        "git.svg"
+    } else if lower.contains("python") {
+        "python.svg"
+    } else if lower.contains("node") {
+        "nodejs.svg"
+    } else if lower.contains("wsl") || lower.contains("ubuntu") {
+        "wsl.svg"
+    } else if lower.contains("terminal") || lower.contains("cmd") {
+        "terminal.svg"
+    } else if lower.contains("explorer") || lower.contains("files") {
+        "files.svg"
+    } else {
+        "monitor.svg"
+    }
+}
+
+/// Scans `dir` for Windows Taskbar pinned `.lnk` shortcuts and converts them to `PinnedApp` entries.
+/// Keeps Explorer / Calculator / Notepad mapped to native Nothing OS apps.
+pub fn load_taskbar_pinned_apps_from(dir: &Path) -> Vec<PinnedApp> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("lnk"))
+                    .unwrap_or(false)
+        })
+        .collect();
+
+    paths.sort_by_key(|p| {
+        p.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase()
+    });
+
+    let mut out = Vec::new();
+    for path in paths.into_iter().take(14) {
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let label = stem.trim().to_string();
+        if label.is_empty() {
+            continue;
+        }
+        let lower = label.to_lowercase();
+        let target = if lower == "file explorer" || lower == "explorer" || lower == "windows explorer" {
+            "explorer.exe".to_string()
+        } else if lower == "calculator" || lower == "kalkulator" {
+            "calc.exe".to_string()
+        } else if lower == "notepad" || lower == "notes" || lower == "catatan" {
+            "notepad.exe".to_string()
+        } else {
+            path.to_string_lossy().into_owned()
+        };
+        let id: String = lower
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let icon_svg = map_shortcut_name_to_svg(&lower).to_string();
+        out.push(PinnedApp {
+            id,
+            label,
+            icon_svg,
+            target,
+        });
+    }
+    out
+}
+
+/// Scans `%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\*.lnk`.
+pub fn load_taskbar_pinned_apps() -> Vec<PinnedApp> {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        return Vec::new();
+    };
+    let dir = Path::new(&appdata)
+        .join("Microsoft")
+        .join("Internet Explorer")
+        .join("Quick Launch")
+        .join("User Pinned")
+        .join("TaskBar");
+    load_taskbar_pinned_apps_from(&dir)
+}
+
+fn matches_running_app(
+    id: &str,
+    label: &str,
+    target: &str,
+    running_exes_lower: &[String],
+) -> bool {
+    let id_l = id.to_lowercase();
+    let label_l = label.to_lowercase();
+    let target_l = target.to_lowercase();
+    running_exes_lower.iter().any(|exe| {
+        if !target_l.is_empty() && target_l.ends_with(".exe") && exe == &target_l {
+            return true;
+        }
+        match id_l.as_str() {
+            "files" => exe.contains("explorer"),
+            "browser" => {
+                exe.contains("brave")
+                    || exe.contains("msedge")
+                    || exe.contains("chrome")
+                    || exe.contains("firefox")
+            }
+            "terminal" => {
+                exe.contains("windowsterminal")
+                    || exe == "wt.exe"
+                    || exe.contains("powershell")
+                    || exe.contains("cmd.exe")
+            }
+            "notes" => exe.contains("notepad"),
+            "music" => exe.contains("spotify") || exe.contains("music"),
+            "gallery" => exe.contains("photos"),
+            "calendar" => exe.contains("outlook") || exe.contains("calendar"),
+            "whatsapp" => exe.contains("whatsapp"),
+            "discord" => exe.contains("discord"),
+            "settings" => exe.contains("systemsettings"),
+            _ => {
+                let exe_stem = exe.strip_suffix(".exe").unwrap_or(exe);
+                if label_l.contains("photoshop") {
+                    exe.contains("photoshop")
+                } else if label_l.contains("valorant") {
+                    exe.contains("valorant")
+                } else if label_l.contains("brave") {
+                    exe.contains("brave")
+                } else if label_l.contains("steam") {
+                    exe.contains("steam")
+                } else if label_l.contains("file explorer") {
+                    exe.contains("explorer")
+                } else {
+                    !exe_stem.is_empty()
+                        && exe_stem.len() >= 3
+                        && (label_l.contains(exe_stem) || id_l.contains(exe_stem))
+                }
+            }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -429,5 +698,127 @@ mod tests {
             dock.hit_test(hit_x, hit_y),
             DockAction::LaunchApp(dock.items[center_idx].app.target.clone())
         );
+    }
+
+    #[test]
+    fn dock_icons_never_overflow_pill_during_mid_flight_reveal() {
+        let cfg = AppConfig::default();
+        let mut dock = DarkGlassDock::new_headless(1920, 1080, &cfg);
+        for vis in [0.15_f32, 0.35, 0.65, 0.9, 1.0] {
+            dock.visibility.value = vis;
+            let (dx, _dy, dw, dh) = dock.dock_rect();
+            assert_eq!(dh, DOCK_FULL_H);
+            for (cx, _cy, diam) in dock.item_layout() {
+                let r = diam * 0.5;
+                assert!(
+                    cx - r >= dx && cx + r <= dx + dw,
+                    "icon [{}, {}] overflowed dock [{}, {}] at vis={vis}",
+                    cx - r,
+                    cx + r,
+                    dx,
+                    dx + dw
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dock_updates_running_dots_from_active_exes() {
+        let cfg = AppConfig::default();
+        let mut dock = DarkGlassDock::new_headless(1920, 1080, &cfg);
+        assert!(dock.update_running_apps(&[
+            "chrome.exe".to_string(),
+            "WhatsApp.exe".to_string(),
+            "WindowsTerminal.exe".to_string(),
+        ]));
+        assert!(dock.items.iter().find(|i| i.app.id == "browser").unwrap().running);
+        assert!(dock.items.iter().find(|i| i.app.id == "whatsapp").unwrap().running);
+        assert!(dock.items.iter().find(|i| i.app.id == "terminal").unwrap().running);
+        assert!(!dock.items.iter().find(|i| i.app.id == "discord").unwrap().running);
+        // Second identical update reports no change (keeps idle dirty=false).
+        assert!(!dock.update_running_apps(&[
+            "chrome.exe".to_string(),
+            "WhatsApp.exe".to_string(),
+            "WindowsTerminal.exe".to_string(),
+        ]));
+    }
+
+    #[test]
+    fn taskbar_pinned_scanner_maps_real_lnk_and_native_apps() {
+        let dir = std::env::temp_dir().join(format!("nothing_os_taskbar_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in [
+            "Adobe Photoshop 2027.lnk",
+            "Brave.lnk",
+            "File Explorer.lnk",
+            "Steam.lnk",
+            "VALORANT.lnk",
+            "Calculator.lnk",
+            "Notepad.lnk",
+            "ignore.txt",
+        ] {
+            std::fs::write(dir.join(f), b"stub").unwrap();
+        }
+        let pins = load_taskbar_pinned_apps_from(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(pins.len(), 7);
+        let ps = pins.iter().find(|p| p.label.contains("Photoshop")).unwrap();
+        assert_eq!(ps.icon_svg, "photoshop.svg");
+        assert!(ps.target.ends_with("Adobe Photoshop 2027.lnk"));
+
+        let fe = pins.iter().find(|p| p.label == "File Explorer").unwrap();
+        assert_eq!(fe.icon_svg, "files.svg");
+        assert_eq!(fe.target, "explorer.exe");
+
+        let calc = pins.iter().find(|p| p.label == "Calculator").unwrap();
+        assert_eq!(calc.icon_svg, "calculator.svg");
+        assert_eq!(calc.target, "calc.exe");
+
+        let np = pins.iter().find(|p| p.label == "Notepad").unwrap();
+        assert_eq!(np.icon_svg, "notes.svg");
+        assert_eq!(np.target, "notepad.exe");
+
+        let val = pins.iter().find(|p| p.label == "VALORANT").unwrap();
+        assert_eq!(val.icon_svg, "valorant.svg");
+    }
+
+    #[test]
+    fn dock_14_pinned_apps_stay_open_when_hovering_outer_icons() {
+        let mut cfg = AppConfig::default();
+        cfg.pinned_apps = (0..14)
+            .map(|i| PinnedApp {
+                id: format!("app-{i}"),
+                label: format!("App {i}"),
+                icon_svg: "monitor.svg".to_string(),
+                target: format!("app{i}.exe"),
+            })
+            .collect();
+        let mut dock = DarkGlassDock::new_headless(1920, 1080, &cfg);
+        // Reveal via bottom center hover
+        for _ in 0..120 {
+            dock.step_animation(1.0 / 60.0, Some((960.0, 1078.0)), false);
+        }
+        assert!(dock.visible_height() > 75.0);
+
+        // Slide cursor to outer icon #0 and outer icon #13 (both > 360px from center!)
+        let layout = dock.item_layout();
+        let (left_cx, left_cy, _) = layout[0];
+        let (right_cx, right_cy, _) = layout[13];
+        assert!((left_cx - 960.0).abs() > 360.0);
+        assert!((right_cx - 960.0).abs() > 360.0);
+
+        for _ in 0..60 {
+            dock.step_animation(1.0 / 60.0, Some((left_cx, left_cy)), false);
+        }
+        assert!(dock.visible_height() > 75.0, "dock collapsed while hovering icon #0");
+        assert_eq!(dock.hovered_idx, Some(0));
+
+        for _ in 0..60 {
+            dock.step_animation(1.0 / 60.0, Some((right_cx, right_cy)), false);
+        }
+        assert!(dock.visible_height() > 75.0, "dock collapsed while hovering icon #13");
+        assert_eq!(dock.hovered_idx, Some(13));
     }
 }

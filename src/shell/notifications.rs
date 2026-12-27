@@ -11,8 +11,9 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
 };
 
-use crate::config::COLOR_WHATSAPP_GREEN;
+use crate::config::{COLOR_NOTHING_RED, COLOR_WHATSAPP_GREEN};
 use crate::gpu::{hex_color, rgba_f, FontPalette, SvgIconCache, FONT_MONO, FONT_SANS};
+use crate::motion::Spring1D;
 
 static NEXT_TOAST_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -80,6 +81,12 @@ pub struct NotificationEngine {
     reply_restore_hwnd: isize,
     reply_target: Option<(String, String)>,
     pub drawer_open: bool,
+    pub drawer_anim: Spring1D,
+    pub toast_anim: Spring1D,
+    pub reply_anim: Spring1D,
+    pub hovered_drawer_clear: bool,
+    pub hovered_drawer_close: bool,
+    pub hovered_toast_dismiss: Option<usize>,
 }
 
 impl NotificationEngine {
@@ -93,6 +100,12 @@ impl NotificationEngine {
             reply_restore_hwnd: 0,
             reply_target: None,
             drawer_open: false,
+            drawer_anim: Spring1D::new(0.0),
+            toast_anim: Spring1D::new(0.0),
+            reply_anim: Spring1D::new(0.0),
+            hovered_drawer_clear: false,
+            hovered_drawer_close: false,
+            hovered_toast_dismiss: None,
         }
     }
 
@@ -111,6 +124,7 @@ impl NotificationEngine {
         while self.active_toasts.len() > MAX_VISIBLE_TOASTS {
             self.active_toasts.remove(0);
         }
+        self.toast_anim.set_target(1.0);
     }
 
     /// Returns `true` whenever the inline reply box is closed.
@@ -119,8 +133,28 @@ impl NotificationEngine {
         !self.reply_open
     }
 
+    pub fn toggle_drawer(&mut self) {
+        self.drawer_open = !self.drawer_open;
+        if !self.drawer_open {
+            self.hovered_drawer_clear = false;
+            self.hovered_drawer_close = false;
+            self.hovered_toast_dismiss = None;
+        }
+        self.drawer_anim.set_target(if self.drawer_open { 1.0 } else { 0.0 });
+    }
+
     pub fn close_drawer(&mut self) {
         self.drawer_open = false;
+        self.hovered_drawer_clear = false;
+        self.hovered_drawer_close = false;
+        self.hovered_toast_dismiss = None;
+        self.drawer_anim.set_target(0.0);
+    }
+
+    pub fn is_animating(&self) -> bool {
+        !self.drawer_anim.is_settled()
+            || !self.toast_anim.is_settled()
+            || !self.reply_anim.is_settled()
     }
 
     /// Compact top-right notification summary card rect `(x, y, w, h)`.
@@ -134,6 +168,81 @@ impl NotificationEngine {
         (x, y, w, h)
     }
 
+    pub fn on_mouse_move(&mut self, x: f32, y: f32, screen_w: u32) -> bool {
+        let mut next_clear = false;
+        let mut next_close = false;
+        let mut next_dismiss = None;
+
+        if self.drawer_open {
+            let (dx, dy, dw, dh) = self.drawer_rect(screen_w);
+            if x >= dx && x <= dx + dw && y >= dy && y <= dy + dh {
+                if y >= dy + 10.0 && y <= dy + 36.0 {
+                    if x >= dx + dw - 36.0 && x <= dx + dw - 10.0 {
+                        next_close = true;
+                    } else if x >= dx + dw - 102.0 && x <= dx + dw - 42.0 {
+                        next_clear = true;
+                    }
+                } else if !self.active_toasts.is_empty() && y >= dy + 44.0 {
+                    let row = ((y - (dy + 44.0)) / 52.0) as usize;
+                    if row < self.active_toasts.len()
+                        && x >= dx + dw - 40.0
+                        && x <= dx + dw - 14.0
+                    {
+                        next_dismiss = Some(row);
+                    }
+                }
+            }
+        }
+
+        if next_clear != self.hovered_drawer_clear
+            || next_close != self.hovered_drawer_close
+            || next_dismiss != self.hovered_toast_dismiss
+        {
+            self.hovered_drawer_clear = next_clear;
+            self.hovered_drawer_close = next_close;
+            self.hovered_toast_dismiss = next_dismiss;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Handles clicks inside `drawer_rect` (`[HAPUS]`, `[×]` close, and per-toast `[×]` dismiss).
+    /// Returns `true` if the click fell inside the drawer.
+    pub fn hit_test_drawer_click(&mut self, x: f32, y: f32, screen_w: u32) -> bool {
+        if !self.drawer_open {
+            return false;
+        }
+        let (dx, dy, dw, dh) = self.drawer_rect(screen_w);
+        if x < dx || x > dx + dw || y < dy || y > dy + dh {
+            return false;
+        }
+        if y >= dy + 10.0 && y <= dy + 36.0 {
+            if x >= dx + dw - 36.0 && x <= dx + dw - 10.0 {
+                self.close_drawer();
+                return true;
+            }
+            if x >= dx + dw - 102.0 && x <= dx + dw - 42.0 {
+                self.active_toasts.clear();
+                self.held_count = 0;
+                self.toast_anim.set_target(0.0);
+                return true;
+            }
+        }
+        if !self.active_toasts.is_empty() && y >= dy + 44.0 {
+            let row = ((y - (dy + 44.0)) / 52.0) as usize;
+            if row < self.active_toasts.len() && x >= dx + dw - 40.0 && x <= dx + dw - 14.0 {
+                let real_idx = self.active_toasts.len() - 1 - row;
+                self.active_toasts.remove(real_idx);
+                if self.active_toasts.is_empty() {
+                    self.toast_anim.set_target(0.0);
+                }
+                return true;
+            }
+        }
+        true
+    }
+
     /// Opens inline reply for the latest active toast, capturing `prev_game_hwnd` to restore later.
     pub fn open_gaming_reply(&mut self, prev_game_hwnd: isize) -> bool {
         let Some(latest) = self.active_toasts.last() else {
@@ -143,6 +252,8 @@ impl NotificationEngine {
         self.reply_restore_hwnd = prev_game_hwnd;
         self.reply_buffer.clear();
         self.reply_open = true;
+        self.reply_anim.set_target(1.0);
+        self.toast_anim.set_target(1.0);
         true
     }
 
@@ -166,10 +277,16 @@ impl NotificationEngine {
             return None;
         }
         self.reply_open = false;
+        self.reply_anim.set_target(0.0);
         let reply_text = std::mem::take(&mut self.reply_buffer);
         let restore_hwnd = self.reply_restore_hwnd;
         self.reply_restore_hwnd = 0;
         let (app_name, sender) = self.reply_target.take()?;
+        // Dismiss the replied toast cleanly so it doesn't linger.
+        let _ = self.active_toasts.pop();
+        if self.active_toasts.is_empty() {
+            self.toast_anim.set_target(0.0);
+        }
         Some(ReplyDispatch {
             app_name,
             sender,
@@ -180,6 +297,7 @@ impl NotificationEngine {
 
     pub fn cancel_gaming_reply(&mut self) -> isize {
         self.reply_open = false;
+        self.reply_anim.set_target(0.0);
         self.reply_buffer.clear();
         self.reply_target = None;
         let restore_hwnd = self.reply_restore_hwnd;
@@ -187,16 +305,31 @@ impl NotificationEngine {
         restore_hwnd
     }
 
-    /// Ages active toasts and auto-expires them (paused while `reply_open` is `true`).
+    /// Ages active toasts and advances smooth fade/slide/height springs.
     pub fn step(&mut self, dt: f32) {
-        if self.reply_open || !dt.is_finite() || dt <= 0.0 {
-            return;
+        self.drawer_anim
+            .set_target(if self.drawer_open { 1.0 } else { 0.0 });
+        self.drawer_anim.step(dt, 300.0, 28.0);
+
+        self.reply_anim
+            .set_target(if self.reply_open { 1.0 } else { 0.0 });
+        self.reply_anim.step(dt, 320.0, 28.0);
+
+        if !self.reply_open && dt.is_finite() && dt > 0.0 {
+            for toast in &mut self.active_toasts {
+                toast.elapsed_secs += dt;
+            }
+            self.active_toasts
+                .retain(|toast| toast.elapsed_secs < toast.ttl_secs);
         }
-        for toast in &mut self.active_toasts {
-            toast.elapsed_secs += dt;
-        }
-        self.active_toasts
-            .retain(|toast| toast.elapsed_secs < toast.ttl_secs);
+
+        let toast_visible = self
+            .active_toasts
+            .last()
+            .map(|t| self.reply_open || (t.ttl_secs - t.elapsed_secs) > 0.35)
+            .unwrap_or(false);
+        self.toast_anim.set_target(if toast_visible { 1.0 } else { 0.0 });
+        self.toast_anim.step(dt, 280.0, 26.0);
     }
 
     /// Renders the Discord-style top-left dark transparent glass overlay for the latest toast.
@@ -210,26 +343,29 @@ impl NotificationEngine {
             return;
         };
 
+        let alpha = self.toast_anim.value.clamp(0.0, 1.0);
+        if alpha <= 0.02 {
+            return;
+        }
+        let reply_p = self.reply_anim.value.clamp(0.0, 1.0);
         let is_whatsapp = toast.app_name.eq_ignore_ascii_case("whatsapp");
-        let h = if self.reply_open {
-            OVERLAY_EXPANDED_H
-        } else {
-            OVERLAY_COMPACT_H
-        };
-        let radius = if self.reply_open { 24.0 } else { 22.0 };
+        let h = OVERLAY_COMPACT_H + (OVERLAY_EXPANDED_H - OVERLAY_COMPACT_H) * reply_p;
+        let radius = 22.0 + 2.0 * reply_p;
+        let slide_y = -(1.0 - alpha) * 14.0;
+        let oy = OVERLAY_Y + slide_y;
 
-        let glass_bg = rgba_f(11, 11, 15, 0.88);
-        let green_color = hex_color(COLOR_WHATSAPP_GREEN, 1.0);
+        let glass_bg = rgba_f(11, 11, 15, 0.88 * alpha);
+        let green_color = hex_color(COLOR_WHATSAPP_GREEN, alpha);
         let rim_color = if is_whatsapp {
-            hex_color(COLOR_WHATSAPP_GREEN, 0.55)
+            hex_color(COLOR_WHATSAPP_GREEN, 0.55 * alpha)
         } else {
-            rgba_f(255, 255, 255, 0.16)
+            rgba_f(255, 255, 255, 0.16 * alpha)
         };
-        let badge_bg = hex_color(0x16161B, 1.0);
-        let input_bg = hex_color(0x1A1A1E, 1.0);
-        let white_color = hex_color(0xFFFFFF, 1.0);
-        let muted_color = hex_color(0xFFFFFF, 0.70);
-        let black_color = hex_color(0x000000, 1.0);
+        let badge_bg = hex_color(0x16161B, alpha);
+        let input_bg = hex_color(0x1A1A1E, alpha);
+        let white_color = hex_color(0xFFFFFF, alpha);
+        let muted_color = hex_color(0xFFFFFF, 0.70 * alpha);
+        let black_color = hex_color(0x000000, alpha);
 
         unsafe {
             let Ok(glass_brush) = dc.CreateSolidColorBrush(&glass_bg, None) else {
@@ -275,9 +411,9 @@ impl NotificationEngine {
             let outer_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: OVERLAY_X,
-                    top: OVERLAY_Y,
+                    top: oy,
                     right: OVERLAY_X + OVERLAY_W,
-                    bottom: OVERLAY_Y + h,
+                    bottom: oy + h,
                 },
                 radiusX: radius,
                 radiusY: radius,
@@ -287,7 +423,7 @@ impl NotificationEngine {
 
             // Left circular avatar badge with #25D366 WhatsApp ring + SVG icon
             let cx = OVERLAY_X + 36.0;
-            let cy = OVERLAY_Y + 36.0;
+            let cy = oy + 36.0;
             let r = 20.0;
             let ell = D2D1_ELLIPSE {
                 point: D2D_POINT_2F { x: cx, y: cy },
@@ -303,13 +439,14 @@ impl NotificationEngine {
                 .unwrap_or(&toast.icon_svg);
             let icon_size = 22.0;
             let icon_tint = if is_whatsapp { "#25D366" } else { "#FFFFFF" };
-            let _ = svgs.draw_icon(
+            let _ = svgs.draw_icon_alpha(
                 dc,
                 icon_stem,
                 cx - icon_size * 0.5,
                 cy - icon_size * 0.5,
                 icon_size,
                 icon_tint,
+                alpha,
             );
 
             // Sender & message body
@@ -319,9 +456,9 @@ impl NotificationEngine {
                 &sender_fmt,
                 &white_brush,
                 OVERLAY_X + 68.0,
-                OVERLAY_Y + 14.0,
+                oy + 14.0,
                 OVERLAY_X + OVERLAY_W - 84.0,
-                OVERLAY_Y + 36.0,
+                oy + 36.0,
             );
             draw_text(
                 dc,
@@ -329,18 +466,18 @@ impl NotificationEngine {
                 &msg_fmt,
                 &muted_brush,
                 OVERLAY_X + 68.0,
-                OVERLAY_Y + 36.0,
+                oy + 36.0,
                 OVERLAY_X + OVERLAY_W - 18.0,
-                OVERLAY_Y + 58.0,
+                oy + 58.0,
             );
 
             // Top-right [Alt+R] hint pill
             let hint_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: OVERLAY_X + OVERLAY_W - 76.0,
-                    top: OVERLAY_Y + 14.0,
+                    top: oy + 14.0,
                     right: OVERLAY_X + OVERLAY_W - 14.0,
-                    bottom: OVERLAY_Y + 34.0,
+                    bottom: oy + 34.0,
                 },
                 radiusX: 10.0,
                 radiusY: 10.0,
@@ -357,67 +494,69 @@ impl NotificationEngine {
                 hint_rr.rect.bottom,
             );
 
-            // Expanded inline reply box + [ENTER ↵] badge
-            if self.reply_open {
+            // Expanded inline reply box + [ENTER ↵] badge (smooth height & fade-in)
+            if reply_p > 0.35 {
                 let box_left = OVERLAY_X + 14.0;
-                let box_top = OVERLAY_Y + 74.0;
+                let box_top = oy + 74.0;
                 let box_right = OVERLAY_X + OVERLAY_W - 14.0;
-                let box_bottom = box_top + 38.0;
-                let input_rr = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: box_left,
-                        top: box_top,
-                        right: box_right,
-                        bottom: box_bottom,
-                    },
-                    radiusX: 14.0,
-                    radiusY: 14.0,
-                };
-                dc.FillRoundedRectangle(&input_rr, &input_brush);
-                dc.DrawRoundedRectangle(&input_rr, &rim_brush, 1.0, None);
+                let box_bottom = (box_top + 38.0).min(oy + h - 8.0);
+                if box_bottom > box_top + 12.0 {
+                    let input_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: box_left,
+                            top: box_top,
+                            right: box_right,
+                            bottom: box_bottom,
+                        },
+                        radiusX: 14.0,
+                        radiusY: 14.0,
+                    };
+                    dc.FillRoundedRectangle(&input_rr, &input_brush);
+                    dc.DrawRoundedRectangle(&input_rr, &rim_brush, 1.0, None);
 
-                let (reply_text, reply_brush) = if self.reply_buffer.is_empty() {
-                    ("Type quick reply...", &muted_brush)
-                } else {
-                    (self.reply_buffer.as_str(), &white_brush)
-                };
-                draw_text(
-                    dc,
-                    reply_text,
-                    &msg_fmt,
-                    reply_brush,
-                    box_left + 12.0,
-                    box_top,
-                    box_right - 92.0,
-                    box_bottom,
-                );
+                    let (reply_text, reply_brush) = if self.reply_buffer.is_empty() {
+                        ("Ketik balasan cepat...", &muted_brush)
+                    } else {
+                        (self.reply_buffer.as_str(), &white_brush)
+                    };
+                    draw_text(
+                        dc,
+                        reply_text,
+                        &msg_fmt,
+                        reply_brush,
+                        box_left + 12.0,
+                        box_top,
+                        box_right - 92.0,
+                        box_bottom,
+                    );
 
-                let send_rr = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: box_right - 86.0,
-                        top: box_top + 6.0,
-                        right: box_right - 6.0,
-                        bottom: box_bottom - 6.0,
-                    },
-                    radiusX: 10.0,
-                    radiusY: 10.0,
-                };
-                dc.FillRoundedRectangle(&send_rr, &green_brush);
-                draw_text(
-                    dc,
-                    "[ENTER \u{21B5}]",
-                    &hint_fmt,
-                    &black_brush,
-                    send_rr.rect.left,
-                    send_rr.rect.top,
-                    send_rr.rect.right,
-                    send_rr.rect.bottom,
-                );
+                    let send_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: box_right - 86.0,
+                            top: box_top + 6.0,
+                            right: box_right - 6.0,
+                            bottom: box_bottom - 6.0,
+                        },
+                        radiusX: 10.0,
+                        radiusY: 10.0,
+                    };
+                    dc.FillRoundedRectangle(&send_rr, &green_brush);
+                    draw_text(
+                        dc,
+                        "[ENTER \u{21B5}]",
+                        &hint_fmt,
+                        &black_brush,
+                        send_rr.rect.left,
+                        send_rr.rect.top,
+                        send_rr.rect.right,
+                        send_rr.rect.bottom,
+                    );
+                }
             }
         }
     }
 
-    /// Renders a compact top-right dark-glass notification summary card when `drawer_open` is true.
+    /// Renders a compact top-right dark-glass notification summary card with spring slide/fade.
     pub fn render_drawer(
         &self,
         dc: &ID2D1DeviceContext5,
@@ -425,17 +564,22 @@ impl NotificationEngine {
         svgs: &SvgIconCache,
         screen_w: u32,
     ) {
-        if !self.drawer_open {
+        let alpha = self.drawer_anim.value.clamp(0.0, 1.0);
+        if !self.drawer_open && alpha <= 0.02 {
             return;
         }
+        let a = if self.drawer_open { alpha.max(0.05) } else { alpha };
 
-        let (x, y, w, h) = self.drawer_rect(screen_w);
-        let glass_bg = rgba_f(11, 11, 15, 0.90);
-        let rim_color = rgba_f(255, 255, 255, 0.16);
-        let row_bg = rgba_f(22, 22, 27, 0.92);
-        let white_color = hex_color(0xFFFFFF, 1.0);
-        let muted_color = hex_color(0xFFFFFF, 0.62);
-        let green_color = hex_color(COLOR_WHATSAPP_GREEN, 1.0);
+        let (x, y_raw, w, h) = self.drawer_rect(screen_w);
+        let y = y_raw - (1.0 - a) * 14.0;
+        let glass_bg = rgba_f(11, 11, 15, 0.92 * a);
+        let rim_color = rgba_f(255, 255, 255, 0.18 * a);
+        let row_bg = rgba_f(22, 22, 27, 0.94 * a);
+        let btn_bg = rgba_f(32, 32, 40, 0.94 * a);
+        let white_color = hex_color(0xFFFFFF, a);
+        let muted_color = hex_color(0xFFFFFF, 0.62 * a);
+        let green_color = hex_color(COLOR_WHATSAPP_GREEN, a);
+        let red_color = hex_color(COLOR_NOTHING_RED, a);
 
         unsafe {
             let Ok(glass_brush) = dc.CreateSolidColorBrush(&glass_bg, None) else {
@@ -447,6 +591,9 @@ impl NotificationEngine {
             let Ok(row_brush) = dc.CreateSolidColorBrush(&row_bg, None) else {
                 return;
             };
+            let Ok(btn_brush) = dc.CreateSolidColorBrush(&btn_bg, None) else {
+                return;
+            };
             let Ok(white_brush) = dc.CreateSolidColorBrush(&white_color, None) else {
                 return;
             };
@@ -456,11 +603,17 @@ impl NotificationEngine {
             let Ok(green_brush) = dc.CreateSolidColorBrush(&green_color, None) else {
                 return;
             };
+            let Ok(red_brush) = dc.CreateSolidColorBrush(&red_color, None) else {
+                return;
+            };
 
             let Ok(header_fmt) = fonts.format(FONT_MONO, 10.5, true, false) else {
                 return;
             };
             let _ = header_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let Ok(btn_fmt) = fonts.format(FONT_MONO, 9.5, true, true) else {
+                return;
+            };
             let Ok(sender_fmt) = fonts.format(FONT_SANS, 12.5, true, false) else {
                 return;
             };
@@ -490,25 +643,67 @@ impl NotificationEngine {
                 &muted_brush,
                 x + 16.0,
                 y + 12.0,
-                x + w - 70.0,
+                x + w - 110.0,
                 y + 34.0,
+            );
+
+            // [HAPUS] clear-all pill
+            let clear_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: x + w - 102.0,
+                    top: y + 12.0,
+                    right: x + w - 42.0,
+                    bottom: y + 34.0,
+                },
+                radiusX: 11.0,
+                radiusY: 11.0,
+            };
+            dc.FillRoundedRectangle(
+                &clear_rr,
+                if self.hovered_drawer_clear { &red_brush } else { &btn_brush },
             );
             draw_text(
                 dc,
-                "[ESC]",
-                &header_fmt,
-                &muted_brush,
-                x + w - 58.0,
-                y + 12.0,
-                x + w - 14.0,
-                y + 34.0,
+                "HAPUS",
+                &btn_fmt,
+                if self.hovered_drawer_clear { &white_brush } else { &muted_brush },
+                clear_rr.rect.left,
+                clear_rr.rect.top,
+                clear_rr.rect.right,
+                clear_rr.rect.bottom,
+            );
+
+            // [×] close circle
+            let close_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: x + w - 34.0,
+                    top: y + 12.0,
+                    right: x + w - 12.0,
+                    bottom: y + 34.0,
+                },
+                radiusX: 11.0,
+                radiusY: 11.0,
+            };
+            dc.FillRoundedRectangle(
+                &close_rr,
+                if self.hovered_drawer_close { &red_brush } else { &btn_brush },
+            );
+            draw_text(
+                dc,
+                "×",
+                &btn_fmt,
+                if self.hovered_drawer_close { &white_brush } else { &muted_brush },
+                close_rr.rect.left,
+                close_rr.rect.top,
+                close_rr.rect.right,
+                close_rr.rect.bottom,
             );
 
             let mut row_y = y + 44.0;
             if self.active_toasts.is_empty() {
                 draw_text(
                     dc,
-                    "All quiet — no active notifications",
+                    "Semua tenang — tidak ada notifikasi aktif",
                     &msg_fmt,
                     &muted_brush,
                     x + 16.0,
@@ -518,7 +713,7 @@ impl NotificationEngine {
                 );
                 row_y += 52.0;
             } else {
-                for toast in self.active_toasts.iter().rev() {
+                for (row_idx, toast) in self.active_toasts.iter().rev().enumerate() {
                     let item_rr = D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
                             left: x + 12.0,
@@ -537,7 +732,7 @@ impl NotificationEngine {
                         .strip_suffix(".svg")
                         .unwrap_or(&toast.icon_svg);
                     let tint = if is_whatsapp { "#25D366" } else { "#FFFFFF" };
-                    let _ = svgs.draw_icon(dc, stem, x + 24.0, row_y + 13.0, 20.0, tint);
+                    let _ = svgs.draw_icon_alpha(dc, stem, x + 24.0, row_y + 13.0, 20.0, tint, a);
 
                     draw_text(
                         dc,
@@ -546,7 +741,7 @@ impl NotificationEngine {
                         if is_whatsapp { &green_brush } else { &white_brush },
                         x + 54.0,
                         row_y + 4.0,
-                        x + w - 20.0,
+                        x + w - 42.0,
                         row_y + 23.0,
                     );
                     draw_text(
@@ -556,15 +751,39 @@ impl NotificationEngine {
                         &muted_brush,
                         x + 54.0,
                         row_y + 22.0,
-                        x + w - 20.0,
+                        x + w - 42.0,
                         row_y + 42.0,
                     );
+
+                    let dis_hovered = self.hovered_toast_dismiss == Some(row_idx);
+                    let dis_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: x + w - 38.0,
+                            top: row_y + 13.0,
+                            right: x + w - 18.0,
+                            bottom: row_y + 33.0,
+                        },
+                        radiusX: 10.0,
+                        radiusY: 10.0,
+                    };
+                    dc.FillRoundedRectangle(&dis_rr, if dis_hovered { &red_brush } else { &btn_brush });
+                    draw_text(
+                        dc,
+                        "×",
+                        &btn_fmt,
+                        if dis_hovered { &white_brush } else { &muted_brush },
+                        dis_rr.rect.left,
+                        dis_rr.rect.top,
+                        dis_rr.rect.right,
+                        dis_rr.rect.bottom,
+                    );
+
                     row_y += 52.0;
                 }
             }
 
             if self.held_count > 0 {
-                let held_text = format!("+{} held during fullscreen game", self.held_count);
+                let held_text = format!("+{} ditahan saat game fullscreen", self.held_count);
                 draw_text(
                     dc,
                     &held_text,
@@ -702,5 +921,36 @@ mod tests {
 
         engine.close_drawer();
         assert!(!engine.drawer_open);
+    }
+
+    #[test]
+    fn drawer_clears_dismisses_and_reply_removes_toast() {
+        let mut engine = NotificationEngine::new(vec!["WhatsApp".into()]);
+        engine.push_toast(Toast::whatsapp("Akbar", "One"), false);
+        engine.push_toast(Toast::whatsapp("Nadia", "Two"), false);
+        engine.toggle_drawer();
+        assert!(engine.drawer_open);
+        for _ in 0..30 {
+            engine.step(1.0 / 60.0);
+        }
+        assert!(engine.drawer_anim.value > 0.7);
+        let (dx, dy, dw, _) = engine.drawer_rect(1920);
+
+        // Dismiss top row (Nadia) via per-toast × button
+        assert!(engine.hit_test_drawer_click(dx + dw - 28.0, dy + 64.0, 1920));
+        assert_eq!(engine.active_toasts.len(), 1);
+        assert_eq!(engine.active_toasts[0].sender, "Akbar");
+
+        // Reply & submit dismisses Akbar's toast
+        assert!(engine.open_gaming_reply(1234));
+        engine.type_char('k');
+        let d = engine.submit_gaming_reply().unwrap();
+        assert_eq!(d.reply_text, "k");
+        assert!(engine.active_toasts.is_empty());
+
+        // Clear all button clears held_count too
+        engine.held_count = 3;
+        assert!(engine.hit_test_drawer_click(dx + dw - 72.0, dy + 22.0, 1920));
+        assert_eq!(engine.held_count, 0);
     }
 }
