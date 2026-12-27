@@ -1,0 +1,660 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use windows::core::{w, HSTRING, Interface, PCWSTR};
+use windows::Foundation::Numerics::Matrix3x2;
+use windows::Win32::Foundation::{
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, GlobalFree, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
+    WPARAM,
+};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_SIZE_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Device5, ID2D1DeviceContext5, ID2D1Factory6,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
+    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+    DWRITE_FONT_WEIGHT_REGULAR, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
+    DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, RegisterClassExW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+pub const FONT_NDOT: &str = "NDOT 47 (inspired by NOTHING)";
+pub const FONT_SERIF: &str = "Newsreader";
+pub const FONT_SANS: &str = "Geist";
+pub const FONT_MONO: &str = "Geist Mono";
+
+/// Convert 8-bit sRGB channels + float alpha into a Direct2D color.
+pub fn rgba_f(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: (r as f32) / 255.0,
+        g: (g as f32) / 255.0,
+        b: (b as f32) / 255.0,
+        a,
+    }
+}
+
+/// Convert a 24-bit `0xRRGGBB` hex literal + alpha into a Direct2D color.
+pub fn hex_color(hex: u32, alpha: f32) -> D2D1_COLOR_F {
+    let r = ((hex >> 16) & 0xFF) as u8;
+    let g = ((hex >> 8) & 0xFF) as u8;
+    let b = (hex & 0xFF) as u8;
+    rgba_f(r, g, b, alpha)
+}
+
+/// Retint black strokes and fills in SVG markup to `hex_rgb` (preserving `fill="none"`).
+pub fn tint_svg_markup(svg: &str, hex_rgb: &str) -> String {
+    let mut out = svg.to_string();
+    let stroke_dq = format!("stroke=\"{hex_rgb}\"");
+    let stroke_sq = format!("stroke='{hex_rgb}'");
+    let fill_dq = format!("fill=\"{hex_rgb}\"");
+    let fill_sq = format!("fill='{hex_rgb}'");
+
+    for pat in ["stroke=\"#000000\"", "stroke=\"#000\"", "stroke=\"black\""] {
+        out = out.replace(pat, &stroke_dq);
+    }
+    for pat in ["stroke='#000000'", "stroke='#000'", "stroke='black'"] {
+        out = out.replace(pat, &stroke_sq);
+    }
+    for pat in ["fill=\"#000000\"", "fill=\"#000\"", "fill=\"black\""] {
+        out = out.replace(pat, &fill_dq);
+    }
+    for pat in ["fill='#000000'", "fill='#000'", "fill='black'"] {
+        out = out.replace(pat, &fill_sq);
+    }
+    out
+}
+
+pub struct FontPalette {
+    pub dwrite: IDWriteFactory,
+}
+
+impl FontPalette {
+    pub fn new() -> windows::core::Result<Self> {
+        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        Ok(Self { dwrite })
+    }
+
+    pub fn format(
+        &self,
+        family: &str,
+        size: f32,
+        bold: bool,
+        centered: bool,
+    ) -> windows::core::Result<IDWriteTextFormat> {
+        let family_h = HSTRING::from(family);
+        let weight = if bold {
+            DWRITE_FONT_WEIGHT_BOLD
+        } else {
+            DWRITE_FONT_WEIGHT_REGULAR
+        };
+        let fmt = unsafe {
+            self.dwrite.CreateTextFormat(
+                &family_h,
+                None,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("en-us"),
+            )?
+        };
+        if centered {
+            unsafe {
+                fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            }
+        }
+        Ok(fmt)
+    }
+}
+
+pub struct SvgIconCache {
+    icons: HashMap<String, String>,
+}
+
+impl SvgIconCache {
+    pub fn load_from_dir(dir: &Path) -> Self {
+        let mut icons = HashMap::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Self { icons };
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_svg = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("svg"))
+                .unwrap_or(false);
+            if !is_svg {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if let Ok(contents) = std::fs::read_to_string(&path) {
+                icons.insert(stem.to_lowercase(), contents);
+            }
+        }
+        Self { icons }
+    }
+
+    pub fn get_raw(&self, name: &str) -> Option<&str> {
+        self.icons
+            .get(name)
+            .or_else(|| self.icons.get(&name.to_lowercase()))
+            .map(|s| s.as_str())
+    }
+
+    pub fn count(&self) -> usize {
+        self.icons.len()
+    }
+
+    /// Renders a cached 192x192 Nothing-LawnIcons SVG onto `dc` at `(x, y)` scaled to `size`.
+    pub fn draw_icon(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        name: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        tint_hex: &str,
+    ) -> bool {
+        let Some(raw) = self.get_raw(name) else {
+            return false;
+        };
+        let tinted = tint_svg_markup(raw, tint_hex);
+        let bytes = tinted.as_bytes();
+        if bytes.is_empty() {
+            return false;
+        }
+
+        unsafe {
+            let Ok(hglobal) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else {
+                return false;
+            };
+            let ptr = GlobalLock(hglobal);
+            if ptr.is_null() {
+                let _ = GlobalFree(hglobal);
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
+            let _ = GlobalUnlock(hglobal);
+
+            let Ok(stream) = CreateStreamOnHGlobal(hglobal, true) else {
+                let _ = GlobalFree(hglobal);
+                return false;
+            };
+
+            let viewport = D2D_SIZE_F {
+                width: 192.0,
+                height: 192.0,
+            };
+            let Ok(svg_doc) = dc.CreateSvgDocument(&stream, viewport) else {
+                return false;
+            };
+
+            let mut prev = Matrix3x2::default();
+            dc.GetTransform(&mut prev);
+
+            let scale = size / 192.0;
+            let local = Matrix3x2 {
+                M11: scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: scale,
+                M31: x,
+                M32: y,
+            };
+            let combined = multiply_matrix3x2(&local, &prev);
+            dc.SetTransform(&combined);
+            dc.DrawSvgDocument(&svg_doc);
+            dc.SetTransform(&prev);
+        }
+        true
+    }
+}
+
+fn multiply_matrix3x2(a: &Matrix3x2, b: &Matrix3x2) -> Matrix3x2 {
+    Matrix3x2 {
+        M11: a.M11 * b.M11 + a.M12 * b.M21,
+        M12: a.M11 * b.M12 + a.M12 * b.M22,
+        M21: a.M21 * b.M11 + a.M22 * b.M21,
+        M22: a.M21 * b.M12 + a.M22 * b.M22,
+        M31: a.M31 * b.M11 + a.M32 * b.M21 + b.M31,
+        M32: a.M31 * b.M12 + a.M32 * b.M22 + b.M32,
+    }
+}
+
+pub struct GpuContext {
+    pub d3d_device: ID3D11Device,
+    pub d3d_context: ID3D11DeviceContext,
+    pub dxgi_device: IDXGIDevice,
+    pub dxgi_factory: IDXGIFactory2,
+    pub d2d_factory: ID2D1Factory6,
+    pub d2d_device: ID2D1Device5,
+    pub dcomp_device: IDCompositionDevice,
+    pub fonts: FontPalette,
+}
+
+impl GpuContext {
+    pub fn new() -> windows::core::Result<Self> {
+        let feature_levels = [
+            D3D_FEATURE_LEVEL_11_1,
+            D3D_FEATURE_LEVEL_11_0,
+            D3D_FEATURE_LEVEL_10_1,
+            D3D_FEATURE_LEVEL_10_0,
+        ];
+
+        let mut device: Option<ID3D11Device> = None;
+        let mut context: Option<ID3D11DeviceContext> = None;
+
+        let hw_res = unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                None,
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&feature_levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        };
+
+        if hw_res.is_err() {
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_WARP,
+                    None,
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&feature_levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )?;
+            }
+        }
+
+        let d3d_device = device.expect("D3D11CreateDevice succeeded without device");
+        let d3d_context = context.expect("D3D11CreateDevice succeeded without context");
+
+        let dxgi_device: IDXGIDevice = d3d_device.cast()?;
+        let dxgi_adapter: IDXGIAdapter = unsafe { dxgi_device.GetAdapter()? };
+        let dxgi_factory: IDXGIFactory2 = unsafe { dxgi_adapter.GetParent()? };
+
+        let d2d_factory: ID2D1Factory6 =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+        let d2d_device: ID2D1Device5 = unsafe { d2d_factory.CreateDevice(&dxgi_device)? };
+        let dcomp_device: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device)? };
+        let fonts = FontPalette::new()?;
+
+        Ok(Self {
+            d3d_device,
+            d3d_context,
+            dxgi_device,
+            dxgi_factory,
+            d2d_factory,
+            d2d_device,
+            dcomp_device,
+            fonts,
+        })
+    }
+}
+
+fn bind_backbuffer(
+    d2d_dc: &ID2D1DeviceContext5,
+    swapchain: &IDXGISwapChain1,
+) -> windows::core::Result<()> {
+    unsafe {
+        let surface: IDXGISurface = swapchain.GetBuffer(0)?;
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            ..Default::default()
+        };
+        let bitmap = d2d_dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+        d2d_dc.SetTarget(&bitmap);
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn overlay_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+pub struct OverlaySurface {
+    hwnd: HWND,
+    width: u32,
+    height: u32,
+    swapchain: IDXGISwapChain1,
+    d2d_dc: ID2D1DeviceContext5,
+    dcomp_device: IDCompositionDevice,
+    _dcomp_target: IDCompositionTarget,
+    _dcomp_visual: IDCompositionVisual,
+}
+
+impl OverlaySurface {
+    pub fn new(
+        gpu: &GpuContext,
+        class_name: &str,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        click_through: bool,
+    ) -> windows::core::Result<Self> {
+        let w = w.max(1);
+        let h = h.max(1);
+        let class_h = HSTRING::from(class_name);
+        let hinstance: HINSTANCE = unsafe { GetModuleHandleW(None)?.into() };
+
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(overlay_wndproc),
+            hInstance: hinstance,
+            lpszClassName: PCWSTR(class_h.as_ptr()),
+            ..Default::default()
+        };
+        unsafe {
+            let atom = RegisterClassExW(&wc);
+            if atom == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(windows::core::Error::from_win32());
+            }
+        }
+
+        let mut ex_style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        if click_through {
+            ex_style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        }
+
+        // Note: intentionally never calls SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)
+        // so OBS, Discord, and screen sharing capture overlays cleanly.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                ex_style,
+                &class_h,
+                &class_h,
+                WS_POPUP,
+                x,
+                y,
+                w as i32,
+                h as i32,
+                None,
+                None,
+                hinstance,
+                None,
+            )?
+        };
+
+        let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: w,
+            Height: h,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Stereo: false.into(),
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+            Flags: 0,
+        };
+
+        let swapchain = unsafe {
+            gpu.dxgi_factory
+                .CreateSwapChainForComposition(&gpu.d3d_device, &sc_desc, None)?
+        };
+
+        let d2d_dc: ID2D1DeviceContext5 =
+            unsafe { gpu.d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)? };
+        bind_backbuffer(&d2d_dc, &swapchain)?;
+
+        let dcomp_target = unsafe { gpu.dcomp_device.CreateTargetForHwnd(hwnd, true)? };
+        let dcomp_visual = unsafe { gpu.dcomp_device.CreateVisual()? };
+        unsafe {
+            dcomp_visual.SetContent(&swapchain)?;
+            dcomp_target.SetRoot(&dcomp_visual)?;
+            gpu.dcomp_device.Commit()?;
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+
+        Ok(Self {
+            hwnd,
+            width: w,
+            height: h,
+            swapchain,
+            d2d_dc,
+            dcomp_device: gpu.dcomp_device.clone(),
+            _dcomp_target: dcomp_target,
+            _dcomp_visual: dcomp_visual,
+        })
+    }
+
+    pub fn set_click_through(&mut self, click_through: bool) {
+        unsafe {
+            let cur = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let flags = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
+            let next = if click_through {
+                cur | flags
+            } else {
+                cur & !flags
+            };
+            if next != cur {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+
+    pub fn set_rect(&mut self, x: i32, y: i32, w: u32, h: u32) {
+        let w = w.max(1);
+        let h = h.max(1);
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                w as i32,
+                h as i32,
+                SWP_NOACTIVATE,
+            );
+            if w != self.width || h != self.height {
+                self.d2d_dc.SetTarget(None);
+                if self
+                    .swapchain
+                    .ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))
+                    .is_ok()
+                {
+                    if bind_backbuffer(&self.d2d_dc, &self.swapchain).is_ok() {
+                        let _ = self.dcomp_device.Commit();
+                        self.width = w;
+                        self.height = h;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    pub fn begin_draw(&self) -> windows::core::Result<&ID2D1DeviceContext5> {
+        unsafe {
+            self.d2d_dc.BeginDraw();
+            let transparent = D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            };
+            self.d2d_dc.Clear(Some(&transparent));
+        }
+        Ok(&self.d2d_dc)
+    }
+
+    pub fn end_draw(&self) -> windows::core::Result<()> {
+        unsafe {
+            self.d2d_dc.EndDraw(None, None)?;
+            self.swapchain.Present(1, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OverlaySurface {
+    fn drop(&mut self) {
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+/// Returns `true` when another process's foreground window covers its entire monitor.
+pub fn is_fullscreen_game_active() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return false;
+        }
+
+        let mut class_buf = [0u16; 64];
+        let len = GetClassNameW(fg, &mut class_buf);
+        if len > 0 {
+            let class_name = String::from_utf16_lossy(&class_buf[..len as usize]);
+            if matches!(
+                class_name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd"
+            ) {
+                return false;
+            }
+        }
+
+        let mut win_rect = RECT::default();
+        if GetWindowRect(fg, &mut win_rect).is_err() {
+            return false;
+        }
+
+        let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return false;
+        }
+
+        let mr = mi.rcMonitor;
+        win_rect.left <= mr.left
+            && win_rect.top <= mr.top
+            && win_rect.right >= mr.right
+            && win_rect.bottom >= mr.bottom
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tint_svg_replaces_black_stroke_cleanly() {
+        let raw = r##"<svg width="192" height="192" fill="none"><path stroke="#000" d="M0 0"/><circle fill="#000000" stroke="black"/></svg>"##;
+        let tinted = tint_svg_markup(raw, "#D71921");
+        assert!(tinted.contains(r##"stroke="#D71921""##));
+        assert!(tinted.contains(r##"fill="#D71921""##));
+        assert!(tinted.contains(r#"fill="none""#));
+        assert!(!tinted.contains("#000"));
+        assert!(!tinted.contains("black"));
+    }
+
+    #[test]
+    fn svg_icon_cache_loads_all_18_nothing_icons() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("icons");
+        let cache = SvgIconCache::load_from_dir(&dir);
+        assert_eq!(cache.count(), 18);
+        assert!(cache.get_raw("whatsapp").is_some());
+        assert!(cache.get_raw("browser").is_some());
+        assert!(cache.get_raw("settings").is_some());
+        assert!(cache.get_raw("nonexistent").is_none());
+    }
+
+    #[test]
+    fn hex_color_converts_nothing_red_accurately() {
+        let c = hex_color(0xD71921, 0.85);
+        assert!((c.r - (0xD7 as f32 / 255.0)).abs() < 1e-6);
+        assert!((c.g - (0x19 as f32 / 255.0)).abs() < 1e-6);
+        assert!((c.b - (0x21 as f32 / 255.0)).abs() < 1e-6);
+        assert!((c.a - 0.85).abs() < 1e-6);
+    }
+}
