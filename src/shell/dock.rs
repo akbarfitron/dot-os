@@ -14,6 +14,8 @@ use crate::config::{
 };
 use crate::gpu::{hex_color, rgba_f, FontPalette, SvgIconCache, FONT_SANS};
 use crate::motion::{dock_magnification_scale, Spring1D};
+use crate::shell::alt_tab::{pretty_app_name, SwitcherWindow};
+use crate::shell::thumb::WindowThumbnailCache;
 
 const BASE_ICON_DIAM: f32 = 48.0;
 const ICON_GAP: f32 = 10.0;
@@ -29,6 +31,7 @@ const HANDLE_W: f32 = 140.0;
 pub enum DockAction {
     None,
     LaunchApp(String),
+    FocusWindow(isize),
     ToggleContextMenu(usize),
 }
 
@@ -37,6 +40,9 @@ pub struct DockItemState {
     pub app: PinnedApp,
     pub scale: Spring1D,
     pub running: bool,
+    pub running_hwnd: isize,
+    pub running_title: String,
+    pub is_dynamic: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +85,9 @@ impl DarkGlassDock {
                 app,
                 scale: Spring1D::new(1.0),
                 running: false,
+                running_hwnd: 0,
+                running_title: String::new(),
+                is_dynamic: false,
             })
             .collect();
 
@@ -114,6 +123,89 @@ impl DarkGlassDock {
         let shown_y = (self.screen_h as f32) - h - DOCK_BOTTOM_MARGIN;
         let y = hidden_y + (shown_y - hidden_y) * vis;
         (x, y, full_w, h)
+    }
+
+    /// Updates each dock item's `running` dot + `running_hwnd` AND dynamically appends
+    /// currently open non-pinned apps to the right side of the Dock (just like macOS).
+    pub fn sync_open_windows(&mut self, open_windows: &[SwitcherWindow]) -> bool {
+        let mut changed = false;
+        let mut matched_exes: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        // 1) Update pinned items
+        for item in &mut self.items {
+            if item.is_dynamic {
+                continue;
+            }
+            let found = open_windows.iter().find(|w| {
+                matches_running_app(
+                    &item.app.id,
+                    &item.app.label,
+                    &item.app.target,
+                    &[w.exe_name.to_lowercase()],
+                )
+            });
+            let new_running = found.is_some();
+            let new_hwnd = found.map(|w| w.hwnd_raw).unwrap_or(0);
+            let new_title = found.map(|w| w.title.clone()).unwrap_or_default();
+            if let Some(w) = found {
+                matched_exes.insert(w.exe_name.to_lowercase());
+            }
+            if item.running != new_running || item.running_hwnd != new_hwnd {
+                item.running = new_running;
+                item.running_hwnd = new_hwnd;
+                item.running_title = new_title;
+                changed = true;
+            }
+        }
+
+        // 2) Collect unique open non-pinned apps (up to 6)
+        let mut wanted_dyn: Vec<&SwitcherWindow> = Vec::new();
+        for w in open_windows {
+            let ex = w.exe_name.to_lowercase();
+            if matched_exes.contains(&ex) {
+                continue;
+            }
+            matched_exes.insert(ex);
+            wanted_dyn.push(w);
+            if wanted_dyn.len() >= 6 {
+                break;
+            }
+        }
+
+        let old_dyn_hwnds: Vec<isize> = self
+            .items
+            .iter()
+            .filter(|i| i.is_dynamic)
+            .map(|i| i.running_hwnd)
+            .collect();
+        let new_dyn_hwnds: Vec<isize> = wanted_dyn.iter().map(|w| w.hwnd_raw).collect();
+
+        if old_dyn_hwnds != new_dyn_hwnds {
+            self.items.retain(|i| !i.is_dynamic);
+            for w in wanted_dyn {
+                let label = pretty_app_name(&w.exe_name);
+                self.items.push(DockItemState {
+                    app: PinnedApp {
+                        id: format!("open-{}", w.exe_name.to_lowercase()),
+                        label,
+                        icon_svg: format!("{}.svg", w.icon_svg),
+                        target: w.exe_name.clone(),
+                    },
+                    scale: Spring1D::new(1.0),
+                    running: true,
+                    running_hwnd: w.hwnd_raw,
+                    running_title: w.title.clone(),
+                    is_dynamic: true,
+                });
+            }
+            if let Some(h) = self.hovered_idx {
+                if h >= self.items.len() {
+                    self.hovered_idx = None;
+                }
+            }
+            changed = true;
+        }
+        changed
     }
 
     /// Updates each dock item's `running` dot state from active window executable names.
@@ -219,6 +311,9 @@ impl DarkGlassDock {
         for (i, (cx, cy, diam)) in layout.into_iter().enumerate() {
             let half = diam * 0.55;
             if x >= cx - half && x <= cx + half && y >= cy - half && y <= cy + half {
+                if self.items[i].is_dynamic && self.items[i].running_hwnd != 0 {
+                    return DockAction::FocusWindow(self.items[i].running_hwnd);
+                }
                 return DockAction::LaunchApp(self.items[i].app.target.clone());
             }
         }
@@ -226,7 +321,13 @@ impl DarkGlassDock {
         DockAction::None
     }
 
-    pub fn render(&self, dc: &ID2D1DeviceContext5, fonts: &FontPalette, svgs: &SvgIconCache) {
+    pub fn render(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        fonts: &FontPalette,
+        svgs: &SvgIconCache,
+        thumbs: &WindowThumbnailCache,
+    ) {
         // Completely hidden until mouse hovers bottom edge (true 100% fullscreen for apps).
         let vis = self.visibility.value.clamp(0.0, 1.0);
         if self.visible_height() <= HANDLE_HIDE_THRESHOLD || vis <= 0.02 {
@@ -354,9 +455,67 @@ impl DarkGlassDock {
                     );
                 }
 
-                // Floating glass tooltip pill above hovered icon.
+                // Live Window Preview card (when running) + floating tooltip pill above hovered icon.
                 if is_hovered {
-                    if let Some(ref fmt) = tooltip_fmt {
+                    if item.running && item.running_hwnd != 0 {
+                        let pw = 224.0_f32;
+                        let ph = 148.0_f32;
+                        let px = (cx - pw * 0.5).clamp(8.0, (self.screen_w as f32) - pw - 8.0);
+                        let py = cy - radius - ph - 14.0;
+                        let pr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: px,
+                                top: py,
+                                right: px + pw,
+                                bottom: py + ph,
+                            },
+                            radiusX: 18.0,
+                            radiusY: 18.0,
+                        };
+                        dc.FillRoundedRectangle(&pr, &tooltip_brush);
+                        dc.DrawRoundedRectangle(&pr, &rim_brush, 1.2, None);
+
+                        let thumb_rect = D2D_RECT_F {
+                            left: px + 8.0,
+                            top: py + 8.0,
+                            right: px + pw - 8.0,
+                            bottom: py + ph - 28.0,
+                        };
+                        if !thumbs.draw_thumbnail(dc, item.running_hwnd, thumb_rect, vis) {
+                            let _ = svgs.draw_icon_alpha(
+                                dc,
+                                icon_stem,
+                                px + pw * 0.5 - 18.0,
+                                py + 44.0,
+                                36.0,
+                                "#FFFFFF",
+                                vis,
+                            );
+                        }
+                        if let Some(ref fmt) = tooltip_fmt {
+                            let lbl = if item.running_title.is_empty() {
+                                item.app.label.clone()
+                            } else {
+                                format!("{} · {}", item.app.label, item.running_title.chars().take(18).collect::<String>())
+                            };
+                            let wide: Vec<u16> = lbl.encode_utf16().collect();
+                            let trect = D2D_RECT_F {
+                                left: px + 10.0,
+                                top: py + ph - 24.0,
+                                right: px + pw - 10.0,
+                                bottom: py + ph - 4.0,
+                            };
+                            ID2D1RenderTarget::DrawText(
+                                dc,
+                                &wide,
+                                fmt,
+                                &trect,
+                                &white_brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                    } else if let Some(ref fmt) = tooltip_fmt {
                         let tw = ((item.app.label.len() as f32) * 7.5 + 24.0).clamp(64.0, 180.0);
                         let th = 24.0;
                         let tx = (cx - tw * 0.5).clamp(8.0, (self.screen_w as f32) - tw - 8.0);
@@ -522,6 +681,7 @@ pub fn load_taskbar_pinned_apps_from(dir: &Path) -> Vec<PinnedApp> {
     });
 
     let mut out = Vec::new();
+    let mut seen_targets: std::collections::HashSet<String> = std::collections::HashSet::new();
     for path in paths.into_iter().take(14) {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
@@ -531,7 +691,7 @@ pub fn load_taskbar_pinned_apps_from(dir: &Path) -> Vec<PinnedApp> {
             continue;
         }
         let lower = label.to_lowercase();
-        let target = if lower == "file explorer" || lower == "explorer" || lower == "windows explorer" {
+        let target = if lower.contains("file explorer") || lower == "explorer" || lower.contains("windows explorer") {
             "explorer.exe".to_string()
         } else if lower == "calculator" || lower == "kalkulator" {
             "calc.exe".to_string()
@@ -540,6 +700,14 @@ pub fn load_taskbar_pinned_apps_from(dir: &Path) -> Vec<PinnedApp> {
         } else {
             path.to_string_lossy().into_owned()
         };
+        let dedup_key = if target == "explorer.exe" || target == "calc.exe" || target == "notepad.exe" {
+            target.clone()
+        } else {
+            lower.clone()
+        };
+        if !seen_targets.insert(dedup_key) {
+            continue;
+        }
         let id: String = lower
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })

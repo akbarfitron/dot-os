@@ -215,11 +215,49 @@ pub struct SpotlightOverlay {
 
 impl SpotlightOverlay {
     pub fn new(cfg: &AppConfig) -> Self {
-        let mut indexed_apps = cfg.pinned_apps.clone();
-        let mut seen: HashSet<String> = indexed_apps
-            .iter()
-            .map(|a| a.label.to_lowercase())
-            .collect();
+        let mut indexed_apps: Vec<PinnedApp> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        // 1) Built-in Nothing OS native apps + essential Windows 11 UWP/System apps
+        //    (so Snipping Tool, Calculator, Calendar, Notes, Store, Photos, Settings, etc. are ALWAYS searchable!)
+        let builtins: &[(&str, &str, &str, &str)] = &[
+            ("nothing-files", "File Explorer (Nothing Files)", "files.svg", "explorer.exe"),
+            ("nothing-calc", "Calculator · Kalkulator (N-Calc)", "calculator.svg", "calc.exe"),
+            ("nothing-notes", "Notepad · Notes (Nothing Notes)", "notes.svg", "notepad.exe"),
+            ("nothing-calendar", "Calendar · Kalender Nothing", "calendar.svg", "nothing:calendar"),
+            ("nothing-customize", "Customize Nothing · Tema", "settings.svg", "nothing:customize"),
+            ("snipping-tool", "Snipping Tool · Screenshot", "snipping_tool.svg", "ms-screenclip:"),
+            ("windows-settings", "Windows Settings · Pengaturan", "settings.svg", "ms-settings:"),
+            ("microsoft-store", "Microsoft Store", "microsoft_store.svg", "ms-windows-store:"),
+            ("photos", "Photos · Galeri Foto", "gallery.svg", "ms-photos:"),
+            ("clock", "Windows Clock · Jam & Alarm", "clock.svg", "ms-clock:"),
+            ("terminal", "Windows Terminal", "terminal.svg", "wt.exe"),
+            ("powershell", "PowerShell", "powershell.svg", "powershell.exe"),
+            ("cmd", "Command Prompt (CMD)", "terminal.svg", "cmd.exe"),
+            ("taskmgr", "Task Manager · Monitor Sistem", "monitor.svg", "taskmgr.exe"),
+            ("paint", "Paint", "gallery.svg", "mspaint.exe"),
+            ("sound-recorder", "Sound Recorder · Perekam Suara", "recorder.svg", "ms-callrecording:"),
+            ("whatsapp", "WhatsApp", "whatsapp.svg", "whatsapp:"),
+            ("discord", "Discord", "discord.svg", "discord:"),
+            ("spotify", "Spotify · Music", "music.svg", "spotify:"),
+            ("steam", "Steam", "steam.svg", "steam://open/main"),
+        ];
+        for (id, label, icon_svg, target) in builtins {
+            if seen.insert(label.to_lowercase()) {
+                indexed_apps.push(PinnedApp {
+                    id: (*id).to_string(),
+                    label: (*label).to_string(),
+                    icon_svg: (*icon_svg).to_string(),
+                    target: (*target).to_string(),
+                });
+            }
+        }
+
+        for app in &cfg.pinned_apps {
+            if seen.insert(app.label.to_lowercase()) {
+                indexed_apps.push(app.clone());
+            }
+        }
 
         for env_var in ["ProgramData", "APPDATA"] {
             if indexed_apps.len() >= MAX_INDEXED_APPS {

@@ -11,6 +11,9 @@ pub mod notch;
 pub mod notifications;
 pub mod spotlight;
 pub mod start_menu;
+pub mod thumb;
+pub mod tray_apps;
+pub mod volume_osd;
 pub mod wa_listener;
 
 pub use alt_tab::{enumerate_switchable_windows, AltTabSwitcher};
@@ -26,4 +29,7 @@ pub use notch::{NotchAction, NotchPopover, NotchTab, PowerAction};
 pub use notifications::{NotificationEngine, ReplyDispatch, Toast};
 pub use spotlight::{eval_math_expr, SpotlightAction, SpotlightOverlay, SpotlightResult};
 pub use start_menu::{StartMenuAction, StartMenuOverlay};
+pub use thumb::WindowThumbnailCache;
+pub use tray_apps::{BackgroundTrayPopover, TrayAppsAction};
+pub use volume_osd::VolumeOsd;
 pub use wa_listener::spawn_wa_notification_watcher;

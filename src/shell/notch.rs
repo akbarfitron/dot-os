@@ -43,6 +43,8 @@ pub enum NotchAction {
     Consumed,
     VolumeChanged(u8),
     OpenSoundRecorder,
+    TakeScreenshot,
+    StartScreenRecord,
     Power(PowerAction),
 }
 
@@ -445,15 +447,15 @@ impl NotchPopover {
                 }
             }
             NotchTab::Recorder => {
-                let rcx = px + pw * 0.5;
-                let rcy = py + 174.0;
-                if (x - rcx).hypot(y - rcy) <= 26.0 {
-                    self.recording = !self.recording;
-                    if self.recording {
-                        self.record_secs = 0.0;
+                // Two big action cards: Left = Screenshot (camera.svg), Right = Screen Record (video.svg)
+                if y >= py + 86.0 && y <= py + 236.0 && x >= px + 24.0 && x <= px + pw - 24.0 {
+                    if x < px + pw * 0.5 {
+                        self.close();
+                        return NotchAction::TakeScreenshot;
+                    } else {
+                        self.close();
+                        return NotchAction::StartScreenRecord;
                     }
-                } else if y >= py + 218.0 && y <= py + 254.0 && x >= px + 60.0 && x <= px + pw - 60.0 {
-                    return NotchAction::OpenSoundRecorder;
                 }
             }
         }
@@ -479,7 +481,7 @@ impl NotchPopover {
             let Ok(muted) = dc.CreateSolidColorBrush(&hex_color(0x9CA3AF, alpha), None) else { return };
             let Ok(dim) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.18 * alpha), None) else { return };
             let Ok(red) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, alpha), None) else { return };
-            let Ok(red_glow) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, 0.30 * alpha), None) else { return };
+            let Ok(_red_glow) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, 0.30 * alpha), None) else { return };
 
             let rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F { left: px, top: py, right: px + pw, bottom: py + ph },
@@ -502,7 +504,7 @@ impl NotchPopover {
                     (NotchTab::Music, "MUSIK"),
                     (NotchTab::Audio, "AUDIO"),
                     (NotchTab::Timer, "TIMER"),
-                    (NotchTab::Recorder, "REKAM"),
+                    (NotchTab::Recorder, "TANGKAP"),
                 ];
                 let tw = (pw - 36.0) / 4.0;
                 for (i, (tb, lbl)) in labels.iter().enumerate() {
@@ -664,39 +666,39 @@ impl NotchPopover {
                     }
                     let bw = (pw - 48.0 - 20.0) / 3.0;
                     let btns = [
-                        (0u8, "⏮  PREV"),
-                        (1u8, if self.playing { "❚❚  JEDA" } else { "▶  PUTAR" }),
-                        (2u8, "NEXT  ⏭"),
+                        (0u8, "skip_back"),
+                        (1u8, if self.playing { "pause" } else { "play" }),
+                        (2u8, "skip_forward"),
                     ];
-                    if let Ok(cfmt) = fonts.format(FONT_MONO, 11.0, true, true) {
-                        for (bi, lbl) in btns {
-                            let bx = px + 24.0 + bi as f32 * (bw + 10.0);
-                            let br = D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: bx, top: py + 194.0, right: bx + bw, bottom: py + 236.0 },
-                                radiusX: 18.0,
-                                radiusY: 18.0,
-                            };
-                            let hovered = self.hovered_btn == Some(bi);
-                            let primary = bi == 1;
-                            dc.FillRoundedRectangle(
-                                &br,
-                                if primary {
-                                    &white
-                                } else if hovered {
-                                    &hover_bg
-                                } else {
-                                    &tab_bg
-                                },
-                            );
-                            dc.DrawRoundedRectangle(
-                                &br,
-                                if hovered { &red } else { &border },
-                                if hovered { 1.4 } else { 1.0 },
-                                None,
-                            );
-                            let cu: Vec<u16> = lbl.encode_utf16().collect();
-                            ID2D1RenderTarget::DrawText(dc, &cu, &cfmt, &br.rect, if primary { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-                        }
+                    for (bi, ico) in btns {
+                        let bx = px + 24.0 + bi as f32 * (bw + 10.0);
+                        let br = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: bx, top: py + 194.0, right: bx + bw, bottom: py + 236.0 },
+                            radiusX: 21.0,
+                            radiusY: 21.0,
+                        };
+                        let hovered = self.hovered_btn == Some(bi);
+                        let primary = bi == 1;
+                        dc.FillRoundedRectangle(
+                            &br,
+                            if primary {
+                                &white
+                            } else if hovered {
+                                &hover_bg
+                            } else {
+                                &tab_bg
+                            },
+                        );
+                        dc.DrawRoundedRectangle(
+                            &br,
+                            if hovered { &red } else { &border },
+                            if hovered { 1.4 } else { 1.0 },
+                            None,
+                        );
+                        let icx = bx + bw * 0.5;
+                        let icy = py + 215.0;
+                        let tint = if primary { "#000000" } else { "#FFFFFF" };
+                        let _ = svgs.draw_icon_alpha(dc, ico, icx - 10.0, icy - 10.0, 20.0, tint, alpha);
                     }
                 }
                 NotchTab::Timer => {
@@ -765,49 +767,45 @@ impl NotchPopover {
                     }
                 }
                 NotchTab::Recorder => {
-                    let total_tenths = (self.record_secs * 10.0) as u32;
-                    let mins = total_tenths / 600;
-                    let secs = (total_tenths / 10) % 60;
-                    let tenths = total_tenths % 10;
-                    let tstr = format!("{mins:02}:{secs:02}.{tenths}");
-                    if let Ok(nfmt) = fonts.format(FONT_NDOT, 36.0, true, true) {
-                        let tu: Vec<u16> = tstr.encode_utf16().collect();
-                        ID2D1RenderTarget::DrawText(dc, &tu, &nfmt, &D2D_RECT_F { left: px + 24.0, top: py + 72.0, right: px + pw - 24.0, bottom: py + 128.0 }, if self.recording { &red } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
+                        let h: Vec<u16> = "TANGKAP LAYAR  ·  1-KLIK TANPA BUKA SNIPPING TOOL".encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(dc, &h, &hfmt, &D2D_RECT_F { left: px + 24.0, top: py + 66.0, right: px + pw - 24.0, bottom: py + 84.0 }, &red, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
-                    let rcx = px + pw * 0.5;
-                    let rcy = py + 174.0;
-                    if self.recording {
-                        let pulse = 28.0 + ((self.record_secs * 4.0).sin().abs()) * 7.0;
-                        dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: rcx, y: rcy }, radiusX: pulse, radiusY: pulse }, &red_glow);
-                    }
-                    dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: rcx, y: rcy }, radiusX: 23.0, radiusY: 23.0 }, &red);
-                    if self.hovered_btn == Some(0) {
-                        dc.DrawEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: rcx, y: rcy }, radiusX: 26.0, radiusY: 26.0 }, &white, 1.5, None);
-                    }
-                    if self.recording {
-                        let stop_sq = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: rcx - 7.0, top: rcy - 7.0, right: rcx + 7.0, bottom: rcy + 7.0 },
-                            radiusX: 3.0,
-                            radiusY: 3.0,
+                    let cw = (pw - 48.0 - 14.0) * 0.5;
+                    let cards = [
+                        (0u8, "camera", "SCREENSHOT", "Area / Jendela (Win+Shift+S)", false),
+                        (1u8, "video", "REKAM LAYAR", "Rekam Video (Win+Alt+R)", true),
+                    ];
+                    let t_fmt = fonts.format(FONT_MONO, 11.5, true, true).ok();
+                    let s_fmt = fonts.format(FONT_SANS, 10.5, false, true).ok();
+                    for (ci, ico, title, sub, is_rec) in cards {
+                        let cx = px + 24.0 + ci as f32 * (cw + 14.0);
+                        let cr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: cx, top: py + 92.0, right: cx + cw, bottom: py + 242.0 },
+                            radiusX: 22.0,
+                            radiusY: 22.0,
                         };
-                        dc.FillRoundedRectangle(&stop_sq, &white);
-                    }
-                    let ext_rr = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F { left: px + 60.0, top: py + 218.0, right: px + pw - 60.0, bottom: py + 254.0 },
-                        radiusX: 18.0,
-                        radiusY: 18.0,
-                    };
-                    let ext_hovered = self.hovered_btn == Some(1);
-                    dc.FillRoundedRectangle(&ext_rr, if ext_hovered { &white } else { &tab_bg });
-                    dc.DrawRoundedRectangle(&ext_rr, if ext_hovered { &red } else { &border }, 1.0, None);
-                    if let Ok(cfmt) = fonts.format(FONT_MONO, 10.0, true, true) {
-                        let lu: Vec<u16> = "BUKA WINDOWS SOUND RECORDER".encode_utf16().collect();
-                        ID2D1RenderTarget::DrawText(dc, &lu, &cfmt, &ext_rr.rect, if ext_hovered { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        let hovered = self.hovered_btn == Some(ci);
+                        dc.FillRoundedRectangle(&cr, if hovered { &white } else { &tab_bg });
+                        dc.DrawRoundedRectangle(&cr, if hovered || is_rec { &red } else { &border }, if hovered { 1.6 } else { 1.0 }, None);
+
+                        let icx = cx + cw * 0.5;
+                        let icy = py + 142.0;
+                        dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: icx, y: icy }, radiusX: 24.0, radiusY: 24.0 }, if is_rec { &red } else if hovered { &black } else { &circ_dark });
+                        let _ = svgs.draw_icon_alpha(dc, ico, icx - 12.0, icy - 12.0, 24.0, "#FFFFFF", alpha);
+                        if let Some(ref fmt) = t_fmt {
+                            let tu: Vec<u16> = title.encode_utf16().collect();
+                            ID2D1RenderTarget::DrawText(dc, &tu, fmt, &D2D_RECT_F { left: cx + 8.0, top: py + 178.0, right: cx + cw - 8.0, bottom: py + 200.0 }, if hovered { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        }
+                        if let Some(ref fmt) = s_fmt {
+                            let su: Vec<u16> = sub.encode_utf16().collect();
+                            ID2D1RenderTarget::DrawText(dc, &su, fmt, &D2D_RECT_F { left: cx + 8.0, top: py + 202.0, right: cx + cw - 8.0, bottom: py + 226.0 }, if hovered { &black } else { &muted }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        }
                     }
                 }
             }
 
-            // Bottom Power Strip across ALL tabs: Sleep · Restart · Power Off (2-click safe confirm)
+            // Bottom Power Strip across ALL tabs: Icon-only Sleep · Restart · Power Off (2-click safe confirm)
             let sep_y = py + ph - 58.0;
             dc.FillRectangle(
                 &D2D_RECT_F {
@@ -822,61 +820,51 @@ impl NotchPopover {
             let p_bottom = py + ph - 14.0;
             let pbw = (pw - 44.0 - 16.0) / 3.0;
             let power_btns = [
-                (PowerAction::Sleep, "TIDUR (SLEEP)"),
-                (PowerAction::Restart, "MULAI ULANG"),
-                (PowerAction::Shutdown, "MATIKAN"),
+                (PowerAction::Sleep, "moon"),
+                (PowerAction::Restart, "rotate_cw"),
+                (PowerAction::Shutdown, "power"),
             ];
-            if let Ok(pfmt) = fonts.format(FONT_MONO, 9.5, true, true) {
-                for (i, (pa, lbl)) in power_btns.into_iter().enumerate() {
-                    let bx = px + 22.0 + i as f32 * (pbw + 8.0);
-                    let pr = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: bx,
-                            top: p_top,
-                            right: bx + pbw,
-                            bottom: p_bottom,
-                        },
-                        radiusX: 17.0,
-                        radiusY: 17.0,
-                    };
-                    let armed = self.pending_power == Some(pa);
-                    let hovered = self.hovered_power == Some(pa);
-                    let is_shutdown = pa == PowerAction::Shutdown;
-                    let fill = if armed {
-                        &red
-                    } else if hovered {
-                        &hover_bg
-                    } else {
-                        &tab_bg
-                    };
-                    let stroke = if armed || is_shutdown || hovered {
-                        &red
-                    } else {
-                        &border
-                    };
-                    dc.FillRoundedRectangle(&pr, fill);
-                    dc.DrawRoundedRectangle(&pr, stroke, if armed { 1.6 } else { 1.0 }, None);
+            let pfmt = fonts.format(FONT_MONO, 9.5, true, true).ok();
+            for (i, (pa, ico)) in power_btns.into_iter().enumerate() {
+                let bx = px + 22.0 + i as f32 * (pbw + 8.0);
+                let pr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: bx,
+                        top: p_top,
+                        right: bx + pbw,
+                        bottom: p_bottom,
+                    },
+                    radiusX: 17.0,
+                    radiusY: 17.0,
+                };
+                let armed = self.pending_power == Some(pa);
+                let hovered = self.hovered_power == Some(pa);
+                let is_shutdown = pa == PowerAction::Shutdown;
+                let fill = if armed {
+                    &red
+                } else if hovered {
+                    &hover_bg
+                } else {
+                    &tab_bg
+                };
+                let stroke = if armed || is_shutdown || hovered {
+                    &red
+                } else {
+                    &border
+                };
+                dc.FillRoundedRectangle(&pr, fill);
+                dc.DrawRoundedRectangle(&pr, stroke, if armed { 1.6 } else { 1.0 }, None);
 
-                    let text = if armed { "KLIK LAGI KONFIRMASI" } else { lbl };
-                    let tu: Vec<u16> = text.encode_utf16().collect();
-                    let fg = if armed {
-                        &white
-                    } else if is_shutdown {
-                        &red
-                    } else if hovered {
-                        &white
-                    } else {
-                        &muted
-                    };
-                    ID2D1RenderTarget::DrawText(
-                        dc,
-                        &tu,
-                        &pfmt,
-                        &pr.rect,
-                        fg,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
+                if armed {
+                    if let Some(ref fmt) = pfmt {
+                        let tu: Vec<u16> = "KONFIRMASI?".encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(dc, &tu, fmt, &pr.rect, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    }
+                } else {
+                    let icx = bx + pbw * 0.5;
+                    let icy = (p_top + p_bottom) * 0.5;
+                    let tint = if is_shutdown { "#D71921" } else { "#FFFFFF" };
+                    let _ = svgs.draw_icon_alpha(dc, ico, icx - 9.0, icy - 9.0, 18.0, tint, alpha);
                 }
             }
         }
@@ -914,20 +902,21 @@ mod tests {
     }
 
     #[test]
-    fn notch_recorder_toggles_live_counter_and_external_launch() {
+    fn notch_capture_tab_triggers_screenshot_and_screen_record() {
         let mut notch = NotchPopover::new(1920);
         notch.open = true;
         notch.tab = NotchTab::Recorder;
         let (px, py, pw, _) = notch.panel_rect();
 
-        // Click red record button -> starts live elapsed counter
-        assert_eq!(notch.hit_test_click(px + pw * 0.5, py + 174.0), NotchAction::Consumed);
-        assert!(notch.recording);
-        notch.step(0.5);
-        assert!(notch.record_secs >= 0.49);
+        // Click left card -> Screenshot
+        assert_eq!(notch.hit_test_click(px + pw * 0.25, py + 160.0), NotchAction::TakeScreenshot);
+        assert!(!notch.open);
 
-        // Click external Sound Recorder pill
-        assert_eq!(notch.hit_test_click(px + pw * 0.5, py + 236.0), NotchAction::OpenSoundRecorder);
+        // Click right card -> Screen Record
+        notch.open = true;
+        notch.tab = NotchTab::Recorder;
+        assert_eq!(notch.hit_test_click(px + pw * 0.75, py + 160.0), NotchAction::StartScreenRecord);
+        assert!(!notch.open);
     }
 
     #[test]

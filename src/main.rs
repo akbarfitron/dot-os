@@ -34,12 +34,14 @@ use nothing_os::input::{HotkeyEvent, KeyboardHookHandle};
 use nothing_os::optimizer::{
     apply_tweak, default_backup_path, restore_all_defaults, ShellGuard, TweakId,
 };
+use nothing_os::shell::audio::{step_master_volume, toggle_master_mute};
 use nothing_os::shell::{
-    enumerate_switchable_windows, spawn_wa_notification_watcher, AltTabSwitcher, ClockPopover,
-    ControlAction, ControlCenter, CustomizeAction, CustomizeStudio, DarkGlassDock, DockAction,
-    HiddenAppsAction, HiddenAppsOverlay, LockscreenAction, LockscreenOverlay, MenuBarAction,
-    MenuBarState, NotchAction, NotchPopover, NotificationEngine, PowerAction, SplitMenuBar,
-    SpotlightAction, SpotlightOverlay, StartMenuAction, StartMenuOverlay, Toast,
+    enumerate_switchable_windows, spawn_wa_notification_watcher, AltTabSwitcher,
+    BackgroundTrayPopover, ClockPopover, ControlAction, ControlCenter, CustomizeAction,
+    CustomizeStudio, DarkGlassDock, DockAction, HiddenAppsAction, HiddenAppsOverlay,
+    LockscreenAction, LockscreenOverlay, MenuBarAction, MenuBarState, NotchAction, NotchPopover,
+    NotificationEngine, PowerAction, SplitMenuBar, SpotlightAction, SpotlightOverlay,
+    StartMenuAction, StartMenuOverlay, Toast, TrayAppsAction, VolumeOsd, WindowThumbnailCache,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -279,6 +281,24 @@ fn launch_or_open_native(
     }
 }
 
+fn trigger_screen_record_hotkey() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+        VK_LWIN, VK_MENU,
+    };
+    let inputs = [
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_LWIN, ..Default::default() } } },
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MENU, ..Default::default() } } },
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(b'R' as u16), ..Default::default() } } },
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(b'R' as u16), dwFlags: KEYEVENTF_KEYUP, ..Default::default() } } },
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MENU, dwFlags: KEYEVENTF_KEYUP, ..Default::default() } } },
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_LWIN, dwFlags: KEYEVENTF_KEYUP, ..Default::default() } } },
+    ];
+    unsafe {
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
 fn execute_power_action(
     action: PowerAction,
     shell_guard: &mut ShellGuard,
@@ -484,6 +504,9 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
     spotlight.type_char('2');
     lockscreen.lock();
 
+    let thumbs = WindowThumbnailCache::new();
+    let volume_osd = VolumeOsd::new(screen_w);
+    let tray_apps = BackgroundTrayPopover::new(screen_w);
     let (audio_icon, audio_label) = notch.active_audio_summary();
     let bar_state = MenuBarState {
         time_text: time_hm.clone(),
@@ -515,19 +538,21 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
         match surface.begin_draw() {
             Ok(dc) => {
                 menubar.render(dc, &gpu.fonts, &svgs, &bar_state);
-                dock.render(dc, &gpu.fonts, &svgs);
+                dock.render(dc, &gpu.fonts, &svgs, &thumbs);
                 notch.render(dc, &gpu.fonts, &svgs);
                 clock_popover.render(dc, &gpu.fonts, &time_hm, &date_line);
                 control_center.render(dc, &gpu.fonts, &svgs);
                 hidden_apps.render(dc, &gpu.fonts, &svgs);
+                tray_apps.render(dc, &gpu.fonts, &svgs);
                 start_menu.render(dc, &gpu.fonts, &svgs);
                 customize.render(dc, &gpu.fonts);
                 files_app.render(dc, &gpu.fonts, &svgs);
                 calc_app.render(dc, &gpu.fonts);
                 notes_app.render(dc, &gpu.fonts);
-                alt_tab.render(dc, &gpu.fonts, &svgs);
+                alt_tab.render(dc, &gpu.fonts, &svgs, &thumbs);
                 notifications.render_drawer(dc, &gpu.fonts, &svgs, screen_w);
                 notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs);
+                volume_osd.render(dc, &gpu.fonts, &svgs);
                 spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
                 lockscreen.render(dc, &gpu.fonts, &svgs, screen_w, screen_h, &time_hm, &date_line);
                 if let Err(err) = surface.end_draw() {
@@ -604,6 +629,9 @@ fn main() {
     let mut start_menu = StartMenuOverlay::new(screen_w, screen_h);
     let mut customize = CustomizeStudio::new(screen_w, screen_h, &cfg);
     let mut hidden_apps = HiddenAppsOverlay::new(screen_w);
+    let mut tray_apps = BackgroundTrayPopover::new(screen_w);
+    let mut volume_osd = VolumeOsd::new(screen_w);
+    let thumbs = WindowThumbnailCache::new();
     let mut alt_tab = AltTabSwitcher::new(screen_w, screen_h);
     let mut files_app = NothingFileManager::new(screen_w, screen_h);
     files_app.set_font_mode(cfg.font_mode);
@@ -927,6 +955,14 @@ fn main() {
                                 );
                             }
                         }
+                        NotchAction::TakeScreenshot => {
+                            notch.close();
+                            let _ = launch_target("ms-screenclip:");
+                        }
+                        NotchAction::StartScreenRecord => {
+                            notch.close();
+                            trigger_screen_record_hotkey();
+                        }
                         NotchAction::Power(pa) => {
                             notch.close();
                             execute_power_action(pa, &mut shell_guard, &mut hidden_apps);
@@ -934,7 +970,9 @@ fn main() {
                         NotchAction::Consumed | NotchAction::Outside => {}
                     }
                 } else if clock_popover.open && point_in_rect(x, y, clock_popover.panel_rect()) {
-                    if clock_popover.hit_test_demo_wa(x, y) {
+                    if clock_popover.hit_test_month_nav(x, y) {
+                        dirty = true;
+                    } else if clock_popover.hit_test_demo_wa(x, y) {
                         clock_popover.close();
                         notifications.push_toast(
                             Toast::whatsapp(
@@ -943,6 +981,16 @@ fn main() {
                             ),
                             false,
                         );
+                    }
+                } else if tray_apps.open && point_in_rect(x, y, tray_apps.panel_rect()) {
+                    match tray_apps.hit_test_click(x, y) {
+                        TrayAppsAction::Focused(nm) => {
+                            notifications.push_toast(Toast::system("Dibuka", &nm), fullscreen_game_now);
+                        }
+                        TrayAppsAction::Terminated(nm) => {
+                            notifications.push_toast(Toast::system("Background Ditutup", &nm), fullscreen_game_now);
+                        }
+                        TrayAppsAction::None => {}
                     }
                 } else if control_center.open && point_in_rect(x, y, control_center.panel_rect()) {
                     match control_center.hit_test_click(x, y) {
@@ -1055,36 +1103,8 @@ fn main() {
                                     start_menu.toggle();
                                 }
                             }
-                            MenuBarAction::HideActiveApp => {
-                                let target_hwnd =
-                                    resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
-                                if let Some(title) = hidden_apps.hide_window(target_hwnd) {
-                                    if last_external_fg_hwnd == target_hwnd {
-                                        last_external_fg_hwnd = 0;
-                                    }
-                                    notifications.push_toast(
-                                        Toast::system("App Disembunyikan (Tetap Jalan)", &title),
-                                        fullscreen_game_now,
-                                    );
-                                } else {
-                                    let was_open = hidden_apps.open;
-                                    close_all_popovers(
-                                        &mut start_menu,
-                                        &mut control_center,
-                                        &mut notch,
-                                        &mut clock_popover,
-                                        &mut customize,
-                                        &mut spotlight,
-                                        &mut hidden_apps,
-                                        &mut notifications,
-                                    );
-                                    if !was_open {
-                                        hidden_apps.toggle();
-                                    }
-                                }
-                            }
-                            MenuBarAction::ToggleHiddenApps => {
-                                let was_open = hidden_apps.open;
+                            MenuBarAction::HideActiveApp | MenuBarAction::ToggleHiddenApps => {
+                                let was_open = tray_apps.open;
                                 close_all_popovers(
                                     &mut start_menu,
                                     &mut control_center,
@@ -1095,8 +1115,9 @@ fn main() {
                                     &mut hidden_apps,
                                     &mut notifications,
                                 );
+                                tray_apps.close();
                                 if !was_open {
-                                    hidden_apps.toggle();
+                                    tray_apps.toggle();
                                 }
                             }
                             MenuBarAction::ToggleNotch => {
@@ -1179,40 +1200,56 @@ fn main() {
                             MenuBarAction::Quit => running = false,
                             MenuBarAction::None => {}
                         }
-                    } else if let DockAction::LaunchApp(target) = dock.hit_test(x, y) {
-                        close_all_popovers(
-                            &mut start_menu,
-                            &mut control_center,
-                            &mut notch,
-                            &mut clock_popover,
-                            &mut customize,
-                            &mut spotlight,
-                            &mut hidden_apps,
-                            &mut notifications,
-                        );
-                        launch_or_open_native(
-                            &target,
-                            &mut files_app,
-                            &mut calc_app,
-                            &mut notes_app,
-                            &mut notifications,
-                            fullscreen_game_now,
-                        );
                     } else {
-                        // Clean outside-click dismissal of all open popovers & native apps.
-                        close_all_popovers(
-                            &mut start_menu,
-                            &mut control_center,
-                            &mut notch,
-                            &mut clock_popover,
-                            &mut customize,
-                            &mut spotlight,
-                            &mut hidden_apps,
-                            &mut notifications,
-                        );
-                        files_app.close();
-                        calc_app.close();
-                        notes_app.close();
+                        match dock.hit_test(x, y) {
+                            DockAction::LaunchApp(target) => {
+                                close_all_popovers(
+                                    &mut start_menu,
+                                    &mut control_center,
+                                    &mut notch,
+                                    &mut clock_popover,
+                                    &mut customize,
+                                    &mut spotlight,
+                                    &mut hidden_apps,
+                                    &mut notifications,
+                                );
+                                tray_apps.close();
+                                if target == "nothing:calendar" {
+                                    clock_popover.toggle();
+                                } else if target == "nothing:customize" {
+                                    customize.open_panel();
+                                } else {
+                                    launch_or_open_native(
+                                        &target,
+                                        &mut files_app,
+                                        &mut calc_app,
+                                        &mut notes_app,
+                                        &mut notifications,
+                                        fullscreen_game_now,
+                                    );
+                                }
+                            }
+                            DockAction::FocusWindow(hwnd_raw) => {
+                                restore_foreground(hwnd_raw);
+                            }
+                            _ => {
+                                // Clean outside-click dismissal of all open popovers & native apps.
+                                close_all_popovers(
+                                    &mut start_menu,
+                                    &mut control_center,
+                                    &mut notch,
+                                    &mut clock_popover,
+                                    &mut customize,
+                                    &mut spotlight,
+                                    &mut hidden_apps,
+                                    &mut notifications,
+                                );
+                                tray_apps.close();
+                                files_app.close();
+                                calc_app.close();
+                                notes_app.close();
+                            }
+                        }
                     }
                 }
             }
@@ -1385,6 +1422,28 @@ fn main() {
                         control_center.toggle();
                     }
                 }
+                HotkeyEvent::VolumeUp => {
+                    let (pct, muted) = step_master_volume(2);
+                    notch.sync_volume_pct(pct);
+                    control_center.sync_volume_pct(pct);
+                    let (ico, lbl) = notch.active_audio_summary();
+                    volume_osd.trigger(pct, muted, ico, &lbl);
+                    surface.ensure_topmost();
+                }
+                HotkeyEvent::VolumeDown => {
+                    let (pct, muted) = step_master_volume(-2);
+                    notch.sync_volume_pct(pct);
+                    control_center.sync_volume_pct(pct);
+                    let (ico, lbl) = notch.active_audio_summary();
+                    volume_osd.trigger(pct, muted, ico, &lbl);
+                    surface.ensure_topmost();
+                }
+                HotkeyEvent::VolumeMute => {
+                    let (pct, muted) = toggle_master_mute();
+                    let (ico, lbl) = notch.active_audio_summary();
+                    volume_osd.trigger(pct, muted, ico, &lbl);
+                    surface.ensure_topmost();
+                }
                 HotkeyEvent::Quit => {
                     running = false;
                 }
@@ -1537,14 +1596,20 @@ fn main() {
                         {
                             let target = app.target.clone();
                             spotlight.close();
-                            launch_or_open_native(
-                                &target,
-                                &mut files_app,
-                                &mut calc_app,
-                                &mut notes_app,
-                                &mut notifications,
-                                fullscreen_game_now,
-                            );
+                            if target == "nothing:calendar" {
+                                clock_popover.toggle();
+                            } else if target == "nothing:customize" {
+                                customize.open_panel();
+                            } else {
+                                launch_or_open_native(
+                                    &target,
+                                    &mut files_app,
+                                    &mut calc_app,
+                                    &mut notes_app,
+                                    &mut notifications,
+                                    fullscreen_game_now,
+                                );
+                            }
                         } else {
                             spotlight.close();
                         }
@@ -1619,14 +1684,11 @@ fn main() {
         let cursor = cursor_pos();
         let fullscreen_game = is_fullscreen_game_active();
 
-        // Periodically (~2s) refresh Dock running-app dots and prune closed hidden windows.
+        // Periodically (~2s) sync open tabs/windows into Dock & prune closed hidden windows.
         if now.duration_since(last_running_refresh) >= Duration::from_secs(2) {
             last_running_refresh = now;
-            let exes: Vec<String> = enumerate_switchable_windows()
-                .into_iter()
-                .map(|w| w.exe_name)
-                .collect();
-            if dock.update_running_apps(&exes) {
+            let open_wins = enumerate_switchable_windows();
+            if dock.sync_open_windows(&open_wins) {
                 dirty = true;
             }
             if hidden_apps.prune_closed_windows() {
@@ -1646,6 +1708,7 @@ fn main() {
             || clock_popover.open
             || control_center.open
             || hidden_apps.open
+            || tray_apps.open
             || notifications.drawer_open;
         menubar.step_hover(dt, cursor, top_popover_open, fullscreen_game);
         dock.step_animation(dt, cursor, fullscreen_game);
@@ -1662,6 +1725,8 @@ fn main() {
         start_menu.step(dt);
         customize.step(dt);
         hidden_apps.step(dt);
+        tray_apps.step(dt);
+        volume_osd.step(dt);
         alt_tab.step(dt);
         files_app.step(dt);
         calc_app.step(dt);
@@ -1715,6 +1780,9 @@ fn main() {
                     dirty = true;
                 }
                 if hidden_apps.open && hidden_apps.on_mouse_move(cx, cy) {
+                    dirty = true;
+                }
+                if tray_apps.open && tray_apps.on_mouse_move(cx, cy) {
                     dirty = true;
                 }
                 if notifications.drawer_open && notifications.on_mouse_move(cx, cy, screen_w) {
@@ -1780,6 +1848,8 @@ fn main() {
                     customize.open && point_in_rect(cx, cy, customize.panel_rect());
                 let over_hidden =
                     hidden_apps.open && point_in_rect(cx, cy, hidden_apps.panel_rect());
+                let over_tray =
+                    tray_apps.open && point_in_rect(cx, cy, tray_apps.panel_rect());
                 let over_drawer = notifications.drawer_open
                     && point_in_rect(cx, cy, notifications.drawer_rect(screen_w));
                 (
@@ -1793,6 +1863,7 @@ fn main() {
                         || over_start
                         || over_customize
                         || over_hidden
+                        || over_tray
                         || over_drawer,
                 )
             })
@@ -1817,6 +1888,7 @@ fn main() {
             || clock_popover.open
             || control_center.open
             || hidden_apps.open
+            || tray_apps.open
             || !notifications.is_click_through()
             || cursor_over_ui;
         surface.set_click_through(!interactive);
@@ -1849,6 +1921,8 @@ fn main() {
             || !start_menu.anim.is_settled()
             || !customize.anim.is_settled()
             || !hidden_apps.anim.is_settled()
+            || !tray_apps.anim.is_settled()
+            || volume_osd.is_active()
             || !alt_tab.anim.is_settled()
             || !files_app.anim.is_settled()
             || calc_app.is_animating()
@@ -1892,7 +1966,10 @@ fn main() {
 
         // 4. Render frame only when dirty (skip redundant idle/fullscreen Presents)
         if dirty {
-            let (audio_icon, audio_label) = notch.active_audio_summary();
+            let thumbs = WindowThumbnailCache::new();
+    let volume_osd = VolumeOsd::new(screen_w);
+    let tray_apps = BackgroundTrayPopover::new(screen_w);
+    let (audio_icon, audio_label) = notch.active_audio_summary();
             let bar_state = MenuBarState {
                 time_text: time_hm.clone(),
                 now_playing: Some(audio_label),
@@ -1909,16 +1986,18 @@ fn main() {
                     notch.render(dc, &gpu.fonts, &svgs);
                     clock_popover.render(dc, &gpu.fonts, &time_hm, &date_line);
                     hidden_apps.render(dc, &gpu.fonts, &svgs);
+                    tray_apps.render(dc, &gpu.fonts, &svgs);
                 }
-                dock.render(dc, &gpu.fonts, &svgs);
+                dock.render(dc, &gpu.fonts, &svgs, &thumbs);
                 control_center.render(dc, &gpu.fonts, &svgs);
                 start_menu.render(dc, &gpu.fonts, &svgs);
                 customize.render(dc, &gpu.fonts);
                 files_app.render(dc, &gpu.fonts, &svgs);
                 calc_app.render(dc, &gpu.fonts);
                 notes_app.render(dc, &gpu.fonts);
-                alt_tab.render(dc, &gpu.fonts, &svgs);
+                alt_tab.render(dc, &gpu.fonts, &svgs, &thumbs);
                 notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs);
+                volume_osd.render(dc, &gpu.fonts, &svgs);
                 spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
                 lockscreen.render(
                     dc,

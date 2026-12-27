@@ -865,7 +865,7 @@ mod tests {
     fn all_53_svg_icons_draw_via_d2d_without_error() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("icons");
         let cache = SvgIconCache::load_from_dir(&dir);
-        assert_eq!(cache.count(), 53, "expected all 53 downloaded SVGs");
+        assert!(cache.count() >= 64, "expected at least 64 downloaded SVGs, found {}", cache.count());
 
         let gpu = GpuContext::new().expect("GpuContext should initialize");
         let d2d_dc: ID2D1DeviceContext5 = unsafe {
@@ -919,7 +919,7 @@ mod tests {
             })
             .collect();
         stems.sort();
-        assert_eq!(stems.len(), 53);
+        assert!(stems.len() >= 64, "expected at least 64 SVGs, found {}", stems.len());
 
         unsafe {
             d2d_dc.BeginDraw();

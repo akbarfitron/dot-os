@@ -15,6 +15,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_HOME, VK_LEFT, VK_LMENU, VK_LWIN, VK_MENU, VK_OEM_1, VK_OEM_2, VK_OEM_3,
     VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
     VK_OEM_PLUS, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
@@ -36,6 +37,9 @@ pub enum HotkeyEvent {
     LockScreen,
     ToggleControlCenter,
     HideActiveApp,
+    VolumeUp,
+    VolumeDown,
+    VolumeMute,
     EmergencyRestoreExplorer,
     Quit,
     KeyChar(char),
@@ -271,6 +275,24 @@ unsafe extern "system" fn low_level_keyboard_proc(
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
         let vk = kb.vkCode as u16;
+
+        // Intercept hardware Volume keys to display Nothing LED Dot-Matrix Volume OSD
+        // instead of legacy Windows volume popup!
+        if is_down && (vk == VK_VOLUME_UP.0 || vk == VK_VOLUME_DOWN.0 || vk == VK_VOLUME_MUTE.0) {
+            let ev = if vk == VK_VOLUME_UP.0 {
+                HotkeyEvent::VolumeUp
+            } else if vk == VK_VOLUME_DOWN.0 {
+                HotkeyEvent::VolumeDown
+            } else {
+                HotkeyEvent::VolumeMute
+            };
+            if let Ok(guard) = tx_slot().try_lock() {
+                if let Some(ref tx) = *guard {
+                    let _ = tx.send(ev);
+                }
+            }
+            return LRESULT(1);
+        }
 
         let game_pass = GAME_PASSTHROUGH.load(Ordering::Relaxed);
 

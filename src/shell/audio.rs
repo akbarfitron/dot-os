@@ -231,6 +231,42 @@ pub fn set_master_volume_pct(pct: u8) -> bool {
     }
 }
 
+pub fn step_master_volume(delta: i8) -> (u8, bool) {
+    let cur = get_master_volume_pct() as i16;
+    let next = (cur + delta as i16).clamp(0, 100) as u8;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if let Ok(enm) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+            if let Ok(dev) = enm.GetDefaultAudioEndpoint(eRender, eConsole) {
+                if let Ok(ep) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                    let _ = ep.SetMute(false, std::ptr::null());
+                    let _ = ep.SetMasterVolumeLevelScalar(next as f32 / 100.0, std::ptr::null());
+                    return (next, false);
+                }
+            }
+        }
+    }
+    (next, false)
+}
+
+pub fn toggle_master_mute() -> (u8, bool) {
+    let cur_pct = get_master_volume_pct();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if let Ok(enm) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+            if let Ok(dev) = enm.GetDefaultAudioEndpoint(eRender, eConsole) {
+                if let Ok(ep) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) {
+                    let was_muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                    let next_muted = !was_muted;
+                    let _ = ep.SetMute(next_muted, std::ptr::null());
+                    return (cur_pct, next_muted);
+                }
+            }
+        }
+    }
+    (cur_pct, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::config::COLOR_NOTHING_RED;
 use crate::gpu::{hex_color, FontPalette, SvgIconCache, FONT_MONO, FONT_NDOT, FONT_SANS};
 use crate::motion::Spring1D;
+use crate::shell::thumb::WindowThumbnailCache;
 
 #[derive(Debug, Clone)]
 pub struct SwitcherWindow {
@@ -213,7 +214,13 @@ impl AltTabSwitcher {
         true
     }
 
-    pub fn render(&self, dc: &ID2D1DeviceContext5, fonts: &FontPalette, svgs: &SvgIconCache) {
+    pub fn render(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        fonts: &FontPalette,
+        svgs: &SvgIconCache,
+        thumbs: &WindowThumbnailCache,
+    ) {
         let alpha = self.anim.value.clamp(0.0, 1.0);
         if alpha <= 0.02 || self.windows.is_empty() {
             return;
@@ -313,14 +320,16 @@ impl AltTabSwitcher {
                 dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: icx, y: icy }, radiusX: 15.0, radiusY: 15.0 }, if active { &black } else { &pill_dark });
                 svgs.draw_icon_alpha(dc, &win.icon_svg, icx - 8.5, icy - 8.5, 17.0, "#FFFFFF", alpha);
 
-                // Title & exe
+                // Main heading: clean App Name FIRST; subtitle: window tab/document title
+                let app_name = pretty_app_name(&win.exe_name);
                 if let Some(ref fmt) = title_fmt {
-                    let short_t: String = win.title.chars().take(16).collect();
-                    let tu: Vec<u16> = short_t.encode_utf16().collect();
+                    let short_app: String = app_name.chars().take(16).collect();
+                    let tu: Vec<u16> = short_app.encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(dc, &tu, fmt, &D2D_RECT_F { left: cx + 48.0, top: cy + 12.0, right: cx + cw - 30.0, bottom: cy + 28.0 }, if active { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 if let Some(ref fmt) = sub_fmt {
-                    let su: Vec<u16> = win.exe_name.encode_utf16().collect();
+                    let short_sub: String = win.title.chars().take(20).collect();
+                    let su: Vec<u16> = short_sub.encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(dc, &su, fmt, &D2D_RECT_F { left: cx + 48.0, top: cy + 29.0, right: cx + cw - 28.0, bottom: cy + 43.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
                 if close_hovered {
@@ -345,15 +354,23 @@ impl AltTabSwitcher {
                     ID2D1RenderTarget::DrawText(dc, &xu, &close_fmt, &D2D_RECT_F { left: cx + cw - 26.0, top: cy + 10.0, right: cx + cw - 6.0, bottom: cy + 30.0 }, x_brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
 
-                // Wireframe preview card + center SVG icon
+                // Real live window preview thumbnail (fallback to wireframe + SVG if minimized)
                 let pr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F { left: cx + 12.0, top: cy + 54.0, right: cx + cw - 12.0, bottom: cy + 172.0 },
                     radiusX: 14.0,
                     radiusY: 14.0,
                 };
                 dc.FillRoundedRectangle(&pr, &prev_dark);
-                dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx + 22.0, top: cy + 64.0, right: cx + cw - 22.0, bottom: cy + 74.0 }, radiusX: 5.0, radiusY: 5.0 }, &dim);
-                svgs.draw_icon_alpha(dc, &win.icon_svg, cx + cw * 0.5 - 16.0, cy + 102.0, 32.0, "#FFFFFF", alpha);
+                let inset = D2D_RECT_F {
+                    left: pr.rect.left + 4.0,
+                    top: pr.rect.top + 4.0,
+                    right: pr.rect.right - 4.0,
+                    bottom: pr.rect.bottom - 4.0,
+                };
+                if !thumbs.draw_thumbnail(dc, win.hwnd_raw, inset, alpha) {
+                    dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx + 22.0, top: cy + 64.0, right: cx + cw - 22.0, bottom: cy + 74.0 }, radiusX: 5.0, radiusY: 5.0 }, &dim);
+                    svgs.draw_icon_alpha(dc, &win.icon_svg, cx + cw * 0.5 - 16.0, cy + 102.0, 32.0, "#FFFFFF", alpha);
+                }
 
                 // Bottom status indicator
                 dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx + 17.0, y: cy + 191.0 }, radiusX: 3.0, radiusY: 3.0 }, if active { &red } else { &dim });
@@ -375,6 +392,60 @@ impl AltTabSwitcher {
                 let ft: Vec<u16> = "TAB : PINDAH   ·   LEPAS ALT / ENTER : BUKA   ·   Q / KLIK × : TUTUP   ·   ESC : BATAL".encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(dc, &ft, &mfmt, &ftr.rect, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
+        }
+    }
+}
+
+pub fn pretty_app_name(exe_name: &str) -> String {
+    let lower = exe_name.to_lowercase();
+    if lower.contains("valorant") {
+        "VALORANT".to_string()
+    } else if lower.contains("brave") {
+        "Brave".to_string()
+    } else if lower.contains("chrome") {
+        "Chrome".to_string()
+    } else if lower.contains("msedge") {
+        "Edge".to_string()
+    } else if lower.contains("firefox") {
+        "Firefox".to_string()
+    } else if lower.contains("discord") {
+        "Discord".to_string()
+    } else if lower.contains("whatsapp") {
+        "WhatsApp".to_string()
+    } else if lower.contains("photoshop") {
+        "Photoshop".to_string()
+    } else if lower.contains("premiere") {
+        "Premiere Pro".to_string()
+    } else if lower.contains("afterfx") {
+        "After Effects".to_string()
+    } else if lower.contains("illustrator") {
+        "Illustrator".to_string()
+    } else if lower.contains("blender") {
+        "Blender".to_string()
+    } else if lower.contains("steam") {
+        "Steam".to_string()
+    } else if lower.contains("spotify") {
+        "Spotify".to_string()
+    } else if lower.contains("windowsterminal") || lower == "wt.exe" {
+        "Terminal".to_string()
+    } else if lower.contains("explorer") {
+        "File Explorer".to_string()
+    } else if lower.contains("antigravity") {
+        "Antigravity".to_string()
+    } else if lower.contains("code") {
+        "VS Code".to_string()
+    } else if lower.contains("figcraft") {
+        "FigCraft".to_string()
+    } else if lower.contains("vlc") {
+        "VLC".to_string()
+    } else if lower.contains("notepad") {
+        "Notepad".to_string()
+    } else {
+        let stem = exe_name.strip_suffix(".exe").or_else(|| exe_name.strip_suffix(".EXE")).unwrap_or(exe_name);
+        let mut chars = stem.chars();
+        match chars.next() {
+            Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+            None => "App".to_string(),
         }
     }
 }

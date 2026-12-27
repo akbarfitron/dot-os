@@ -325,7 +325,7 @@ impl SplitMenuBar {
                 );
             }
 
-            // [HIDE APP] 1-click active window hide pill
+            // [^ TRAY] Background Tray Apps button (replaces Windows Taskbar ^ Show Hidden Icons)
             let hide_hovered = self.hovered_zone == MenuBarAction::HideActiveApp;
             let hide_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -341,14 +341,23 @@ impl SplitMenuBar {
                 &hide_rr,
                 if hide_hovered { &white_brush } else { &subtle_brush },
             );
+            let _ = svgs.draw_icon_alpha(
+                dc,
+                "chevron_up",
+                hide_rr.rect.left + 8.0,
+                hide_rr.rect.top + 4.0,
+                14.0,
+                if hide_hovered { "#000000" } else { "#FFFFFF" },
+                vis,
+            );
             draw_text(
                 dc,
-                "HIDE APP",
+                "TRAY",
                 &mono_center,
                 if hide_hovered { &black_brush } else { &white_brush },
-                hide_rr.rect.left,
+                hide_rr.rect.left + 18.0,
                 hide_rr.rect.top,
-                hide_rr.rect.right,
+                hide_rr.rect.right - 4.0,
                 hide_rr.rect.bottom,
             );
 
