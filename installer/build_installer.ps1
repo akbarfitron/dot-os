@@ -5,6 +5,7 @@ $dist = Join-Path $root "dist"
 $stage = Join-Path $dist "_stage"
 $srcExe = Join-Path $root "target\release\nothing-os.exe"
 $srcIcons = Join-Path $root "assets\icons"
+$srcFonts = Join-Path $root "assets\fonts"
 $manifestPath = Join-Path $root "installer\app.manifest"
 $icoPath = Join-Path $root "assets\nothing-os.ico"
 
@@ -12,7 +13,7 @@ if (-not (Test-Path $srcExe)) {
     throw "Release binary not found at $srcExe. Run cargo build --release --offline first."
 }
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
-New-Item -ItemType Directory -Force -Path $dist, $stage, (Join-Path $stage "assets\icons") | Out-Null
+New-Item -ItemType Directory -Force -Path $dist, $stage, (Join-Path $stage "assets\icons"), (Join-Path $stage "assets\fonts") | Out-Null
 
 # 1. Generate clean Nothing OS typographic badge .ico (NDOT/Consolas 'N' + #D71921 dot on #08080B rounded square)
 Add-Type -AssemblyName System.Drawing
@@ -115,6 +116,11 @@ Copy-Item -Force $icoPath (Join-Path $stage "nothing-os.ico")
 Copy-Item -Force (Join-Path $srcIcons "*.svg") (Join-Path $stage "assets\icons")
 $svgCount = (Get-ChildItem (Join-Path $stage "assets\icons") -Filter *.svg).Count
 Write-Output "Staged $svgCount authentic SVG icons"
+if (Test-Path $srcFonts) {
+    Copy-Item -Force (Join-Path $srcFonts "*.*") (Join-Path $stage "assets\fonts")
+    $fontCount = (Get-ChildItem (Join-Path $stage "assets\fonts") -File).Count
+    Write-Output "Staged $fontCount Nothing OS font files"
+}
 
 # 3. Embed nothing-os.ico & manifest into staged nothing-os.exe
 Add-Type -TypeDefinition @"

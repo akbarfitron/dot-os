@@ -84,6 +84,67 @@ namespace NothingDesktopOSSetup
 
     static class InstallerEngine
     {
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+        static extern int AddFontResourceW(string lpszFilename);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+        private const uint WM_FONTCHANGE = 0x001D;
+        private static readonly IntPtr HWND_BROADCAST = new IntPtr(0xffff);
+
+        private static readonly string[,] BundledFonts = {
+            { "Ndot-47.otf", "NDOT 47 (inspired by NOTHING) (OpenType)" },
+            { "Geist-Variable.ttf", "Geist (TrueType)" },
+            { "GeistMono-Variable.ttf", "Geist Mono (TrueType)" },
+            { "Newsreader-Variable.ttf", "Newsreader (TrueType)" }
+        };
+
+        private static void InstallBundledFonts(string installDir, Action<int, string, string> report)
+        {
+            string srcDir = Path.Combine(installDir, "assets", "fonts");
+            if (!Directory.Exists(srcDir)) return;
+
+            string userFontsDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Microsoft", "Windows", "Fonts");
+            Directory.CreateDirectory(userFontsDir);
+
+            bool anyAdded = false;
+            using (RegistryKey fk = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows NT\CurrentVersion\Fonts"))
+            {
+                int total = BundledFonts.GetLength(0);
+                for (int i = 0; i < total; i++)
+                {
+                    string file = BundledFonts[i, 0];
+                    string regName = BundledFonts[i, 1];
+                    string src = Path.Combine(srcDir, file);
+                    if (!File.Exists(src)) continue;
+
+                    string dest = Path.Combine(userFontsDir, file);
+                    report(82 + i * 2, "MEMASANG FONT NOTHING OS  ·  " + (i + 1) + " / " + total, file);
+                    try
+                    {
+                        File.Copy(src, dest, true);
+                    }
+                    catch (IOException)
+                    {
+                        // Font may already be loaded/locked by the running installer or shell
+                    }
+                    if (File.Exists(dest))
+                    {
+                        if (fk != null) fk.SetValue(regName, dest, RegistryValueKind.String);
+                        try { AddFontResourceW(dest); anyAdded = true; } catch { }
+                    }
+                }
+            }
+            if (anyAdded)
+            {
+                IntPtr res;
+                SendMessageTimeout(HWND_BROADCAST, WM_FONTCHANGE, IntPtr.Zero, IntPtr.Zero, 2, 1000, out res);
+            }
+        }
+
         public static bool IsProcessRunning()
         {
             return Process.GetProcessesByName("nothing-os").Length > 0;
@@ -157,7 +218,9 @@ namespace NothingDesktopOSSetup
             string exePath = Path.Combine(installDir, Program.AppExe);
             string icoPath = Path.Combine(installDir, "nothing-os.ico");
 
-            report(88, "MENDAFTARKAN SHORTCUT & UNINSTALLER", "Start Menu & Installed Apps");
+            InstallBundledFonts(installDir, report);
+
+            report(90, "MENDAFTARKAN SHORTCUT & UNINSTALLER", "Start Menu & Installed Apps");
             string selfSrc = Assembly.GetExecutingAssembly().Location;
             string uninstallerPath = Path.Combine(installDir, "Uninstall-NothingDesktopOS.exe");
             try
@@ -634,7 +697,7 @@ namespace NothingDesktopOSSetup
             // Bottom meta card
             Rectangle mc = new Rectangle(24, 388, 224, 88);
             FillRound(g, mc, 16, Color.FromArgb(18, 18, 24), BorderSubtle, 1f);
-            DrawText(g, "UKURAN     0.77 MB", fMonoSmall, Color.FromArgb(212, 212, 216), new Rectangle(40, 400, 196, 20), StringAlignment.Near, StringAlignment.Center);
+            DrawText(g, "ASSET      4 FONT + 67 SVG", fMonoSmall, Color.FromArgb(212, 212, 216), new Rectangle(40, 400, 196, 20), StringAlignment.Near, StringAlignment.Center);
             DrawText(g, "RAM DIAM   <25 MB", fMonoSmall, Color.FromArgb(212, 212, 216), new Rectangle(40, 422, 196, 20), StringAlignment.Near, StringAlignment.Center);
             DrawText(g, "SISTEM     WIN 10 / 11", fMonoSmall, TextMuted, new Rectangle(40, 444, 196, 20), StringAlignment.Near, StringAlignment.Center);
         }
@@ -710,7 +773,7 @@ namespace NothingDesktopOSSetup
             DrawText(g, (regDone ? "✓  " : "○  ") + "Mendaftarkan shortcut & uninstaller", fMono, regDone ? Color.FromArgb(74, 222, 128) : TextMuted, new Rectangle(314, 348, 404, 22), StringAlignment.Near, StringAlignment.Center);
 
             // Bottom chips
-            string[] chips = { "67 IKON ASLI", "0.77 MB PAKET", "TANPA ADMIN" };
+            string[] chips = { "4 FONT WAJIB", "67 IKON ASLI", "TANPA ADMIN" };
             int cx = 296;
             foreach (string ch in chips)
             {
