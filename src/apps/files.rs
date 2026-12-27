@@ -2,20 +2,37 @@
 //! Supports 3 switchable view modes (List, Grid 4-Col, Columns + Inspector Preview)
 //! and dynamic Windows logical drive detection (`GetLogicalDrives`).
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::{self, JoinHandle};
 
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
+use windows::Win32::Foundation::{FILETIME, HWND, SIZE, SYSTEMTIME};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT, D2D_POINT_2F,
+    D2D_RECT_F, D2D_SIZE_U,
+};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext5, ID2D1RenderTarget, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    ID2D1Bitmap1, ID2D1DeviceContext5, ID2D1RenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, DIB_RGB_COLORS,
+};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
 };
 
 use crate::config::{FontMode, COLOR_NOTHING_RED};
@@ -121,7 +138,6 @@ enum FilesHover {
     PageDown,
 }
 
-#[derive(Debug, Clone)]
 pub struct NothingFileManager {
     pub open: bool,
     pub view_mode: FileViewMode,
@@ -137,6 +153,7 @@ pub struct NothingFileManager {
     font_mode: FontMode,
     hover: FilesHover,
     disk_telemetry: Option<DiskTelemetry>,
+    thumbnails: FileThumbnailCache,
     screen_w: u32,
     screen_h: u32,
 }
@@ -159,11 +176,18 @@ impl NothingFileManager {
             font_mode: FontMode::default(),
             hover: FilesHover::None,
             disk_telemetry: None,
+            thumbnails: FileThumbnailCache::new(),
             screen_w,
             screen_h,
         };
         fm.reload();
         fm
+    }
+
+    /// Drains newly decoded background file/folder thumbnails without blocking.
+    /// Returns `true` when at least one new preview arrived and needs a repaint.
+    pub fn poll_thumbnails(&self) -> bool {
+        self.thumbnails.poll_ready()
     }
 
     pub fn open_panel(&mut self) {
@@ -1572,7 +1596,8 @@ impl NothingFileManager {
                                 );
                             }
 
-                            // Inner dark icon preview frame (keeps high contrast inside white selected card)
+                            // Inner dark preview frame: real Windows thumbnail (images/videos/PDF/PSD/folders)
+                            // with instant fallback to crisp Nothing monochrome SVG icon.
                             let prev_rr = D2D1_ROUNDED_RECT {
                                 rect: D2D_RECT_F {
                                     left: cx + 10.0,
@@ -1584,16 +1609,21 @@ impl NothingFileManager {
                                 radiusY: 11.0,
                             };
                             dc.FillRoundedRectangle(&prev_rr, &preview_bg);
-                            let ico = icon_for_entry(&entry.name, entry.is_dir);
-                            let ico_sz = 28.0;
-                            svgs.draw_icon(
-                                dc,
-                                ico,
-                                cx + (card_w - ico_sz) * 0.5,
-                                cy + 10.0 + (68.0 - ico_sz) * 0.5,
-                                ico_sz,
-                                "#FFFFFF",
-                            );
+                            if !self
+                                .thumbnails
+                                .draw_thumbnail(dc, &entry.path, prev_rr.rect, alpha)
+                            {
+                                let ico = icon_for_entry(&entry.name, entry.is_dir);
+                                let ico_sz = 28.0;
+                                svgs.draw_icon(
+                                    dc,
+                                    ico,
+                                    cx + (card_w - ico_sz) * 0.5,
+                                    cy + 10.0 + (68.0 - ico_sz) * 0.5,
+                                    ico_sz,
+                                    "#FFFFFF",
+                                );
+                            }
 
                             if let Some(ref fmt) = gname_fmt {
                                 let nu: Vec<u16> = entry.name.encode_utf16().collect();
@@ -1788,16 +1818,21 @@ impl NothingFileManager {
                             dc.FillRoundedRectangle(&prev_rr, &preview_bg);
                             dc.DrawRoundedRectangle(&prev_rr, &border, 0.8, None);
 
-                            let ico = icon_for_entry(&item.name, item.is_dir);
-                            let ico_sz = 44.0;
-                            svgs.draw_icon(
-                                dc,
-                                ico,
-                                (prev_rr.rect.left + prev_rr.rect.right - ico_sz) * 0.5,
-                                (prev_rr.rect.top + prev_rr.rect.bottom - ico_sz) * 0.5,
-                                ico_sz,
-                                "#FFFFFF",
-                            );
+                            if !self
+                                .thumbnails
+                                .draw_thumbnail(dc, &item.path, prev_rr.rect, alpha)
+                            {
+                                let ico = icon_for_entry(&item.name, item.is_dir);
+                                let ico_sz = 44.0;
+                                svgs.draw_icon(
+                                    dc,
+                                    ico,
+                                    (prev_rr.rect.left + prev_rr.rect.right - ico_sz) * 0.5,
+                                    (prev_rr.rect.top + prev_rr.rect.bottom - ico_sz) * 0.5,
+                                    ico_sz,
+                                    "#FFFFFF",
+                                );
+                            }
 
                             let text_y = prev_rr.rect.bottom + 14.0;
                             if let Ok(title_fmt) = fonts.format(FONT_SANS, 14.5, true, false) {
@@ -2031,6 +2066,338 @@ impl NothingFileManager {
                 ID2D1RenderTarget::DrawText(dc, &d_lbl, &pbfmt, &pg_dn_rr.rect, if dn_p_hov { &white } else { &muted }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
         }
+    }
+}
+
+const MAX_FILE_THUMB_CACHE: usize = 48;
+const FILE_THUMB_SIZE: i32 = 256;
+
+struct RawThumbPixels {
+    width: i32,
+    height: i32,
+    pixels: Vec<u8>,
+    has_alpha: bool,
+}
+
+struct CachedFileThumb {
+    bitmap: ID2D1Bitmap1,
+    width: f32,
+    height: f32,
+}
+
+struct FileThumbState {
+    bitmaps: HashMap<PathBuf, CachedFileThumb>,
+    lru: VecDeque<PathBuf>,
+    pending: HashMap<PathBuf, RawThumbPixels>,
+    in_flight: HashSet<PathBuf>,
+    no_thumb: HashSet<PathBuf>,
+}
+
+/// Async Shell Thumbnail cache using Windows `IShellItemImageFactory::GetImage`
+/// (`SIIGBF_THUMBNAILONLY`) on a single idle-sleeping background STA thread.
+/// Produces real previews for images, videos, PDFs, PSDs, and folders with zero UI stall.
+struct FileThumbnailCache {
+    state: RefCell<FileThumbState>,
+    req_tx: Option<Sender<PathBuf>>,
+    res_rx: Receiver<(PathBuf, Option<RawThumbPixels>)>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl FileThumbnailCache {
+    fn new() -> Self {
+        let (req_tx, req_rx) = mpsc::channel::<PathBuf>();
+        let (res_tx, res_rx) = mpsc::channel::<(PathBuf, Option<RawThumbPixels>)>();
+
+        let worker = thread::Builder::new()
+            .name("nothing-os-file-thumb-worker".to_string())
+            .spawn(move || {
+                let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+                while let Ok(path) = req_rx.recv() {
+                    let pixels = extract_shell_thumbnail(&path, FILE_THUMB_SIZE);
+                    if res_tx.send((path, pixels)).is_err() {
+                        break;
+                    }
+                }
+                if com_ok {
+                    unsafe { CoUninitialize() };
+                }
+            })
+            .ok();
+
+        Self {
+            state: RefCell::new(FileThumbState {
+                bitmaps: HashMap::new(),
+                lru: VecDeque::new(),
+                pending: HashMap::new(),
+                in_flight: HashSet::new(),
+                no_thumb: HashSet::new(),
+            }),
+            req_tx: Some(req_tx),
+            res_rx,
+            worker,
+        }
+    }
+
+    fn poll_ready(&self) -> bool {
+        let mut got_new = false;
+        let mut st = self.state.borrow_mut();
+        while let Ok((path, pixels_opt)) = self.res_rx.try_recv() {
+            st.in_flight.remove(&path);
+            if let Some(raw) = pixels_opt {
+                st.pending.insert(path, raw);
+                got_new = true;
+            } else {
+                if st.no_thumb.len() > 512 {
+                    st.no_thumb.clear();
+                }
+                st.no_thumb.insert(path);
+            }
+        }
+        got_new
+    }
+
+    fn draw_thumbnail(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        path: &Path,
+        bounds: D2D_RECT_F,
+        opacity: f32,
+    ) -> bool {
+        if opacity <= 0.02 || should_skip_thumbnail(path) {
+            return false;
+        }
+        let _ = self.poll_ready();
+
+        // Upload pending CPU pixels to D2D GPU bitmap if ready for this path.
+        let pending_raw = self.state.borrow_mut().pending.remove(path);
+        if let Some(raw) = pending_raw {
+            if let Some(bmp) = create_file_thumb_bitmap(dc, &raw) {
+                let mut st = self.state.borrow_mut();
+                while st.bitmaps.len() >= MAX_FILE_THUMB_CACHE {
+                    if let Some(old) = st.lru.pop_front() {
+                        st.bitmaps.remove(&old);
+                    } else {
+                        break;
+                    }
+                }
+                let key = path.to_path_buf();
+                st.lru.push_back(key.clone());
+                st.bitmaps.insert(
+                    key,
+                    CachedFileThumb {
+                        bitmap: bmp,
+                        width: raw.width as f32,
+                        height: raw.height as f32,
+                    },
+                );
+            }
+        }
+
+        let cached = {
+            let st = self.state.borrow();
+            st.bitmaps
+                .get(path)
+                .map(|c| (c.bitmap.clone(), c.width, c.height))
+        };
+
+        if let Some((bmp, w, h)) = cached {
+            let dest = fit_rect_preserve_aspect(bounds, w, h, 4.0);
+            unsafe {
+                ID2D1RenderTarget::DrawBitmap(
+                    dc,
+                    &bmp,
+                    Some(&dest),
+                    opacity,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+            return true;
+        }
+
+        // Enqueue async extraction if not already in flight or known to have no thumbnail.
+        let mut st = self.state.borrow_mut();
+        if !st.in_flight.contains(path) && !st.no_thumb.contains(path) {
+            if let Some(ref tx) = self.req_tx {
+                let key = path.to_path_buf();
+                if tx.send(key.clone()).is_ok() {
+                    st.in_flight.insert(key);
+                }
+            }
+        }
+        false
+    }
+}
+
+impl Drop for FileThumbnailCache {
+    fn drop(&mut self) {
+        self.req_tx.take();
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn should_skip_thumbnail(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "dll" | "sys" | "tmp" | "log" | "ini" | "dat" | "bin" | "lock" | "pdb"
+    )
+}
+
+fn fit_rect_preserve_aspect(bounds: D2D_RECT_F, img_w: f32, img_h: f32, pad: f32) -> D2D_RECT_F {
+    let bw = (bounds.right - bounds.left - pad * 2.0).max(1.0);
+    let bh = (bounds.bottom - bounds.top - pad * 2.0).max(1.0);
+    if img_w <= 0.0 || img_h <= 0.0 {
+        return D2D_RECT_F {
+            left: bounds.left + pad,
+            top: bounds.top + pad,
+            right: bounds.right - pad,
+            bottom: bounds.bottom - pad,
+        };
+    }
+    let scale = (bw / img_w).min(bh / img_h);
+    let dw = (img_w * scale).max(1.0);
+    let dh = (img_h * scale).max(1.0);
+    let cx = (bounds.left + bounds.right) * 0.5;
+    let cy = (bounds.top + bounds.bottom) * 0.5;
+    D2D_RECT_F {
+        left: cx - dw * 0.5,
+        top: cy - dh * 0.5,
+        right: cx + dw * 0.5,
+        bottom: cy + dh * 0.5,
+    }
+}
+
+fn extract_shell_thumbnail(path: &Path, max_size: i32) -> Option<RawThumbPixels> {
+    if !path.exists() {
+        return None;
+    }
+    unsafe {
+        let wide = HSTRING::from(path.as_os_str());
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&wide, None).ok()?;
+        let hbmp = factory
+            .GetImage(
+                SIZE {
+                    cx: max_size,
+                    cy: max_size,
+                },
+                SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK,
+            )
+            .ok()?;
+
+        let mut bm = BITMAP::default();
+        let got_obj = GetObjectW(
+            hbmp,
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut BITMAP as *mut std::ffi::c_void),
+        );
+        if got_obj == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0 {
+            let _ = DeleteObject(hbmp);
+            return None;
+        }
+        let w = bm.bmWidth;
+        let h = bm.bmHeight;
+
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down BGRA
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+
+        let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+        let hdc = GetDC(HWND::default());
+        let lines = if !hdc.is_invalid() {
+            let n = GetDIBits(
+                hdc,
+                hbmp,
+                0,
+                h as u32,
+                Some(pixels.as_mut_ptr() as *mut std::ffi::c_void),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            let _ = ReleaseDC(HWND::default(), hdc);
+            n
+        } else {
+            0
+        };
+        let _ = DeleteObject(hbmp);
+        if lines == 0 {
+            return None;
+        }
+
+        // GDI opaque thumbnails (JPEG/video) often leave A=0; transparent PNG/folder thumbs set A>0.
+        let mut any_alpha = false;
+        let mut needs_premul = false;
+        for px in pixels.chunks_exact(4) {
+            let a = px[3];
+            if a != 0 {
+                any_alpha = true;
+                if px[0] > a || px[1] > a || px[2] > a {
+                    needs_premul = true;
+                }
+            }
+        }
+        if any_alpha && needs_premul {
+            for px in pixels.chunks_exact_mut(4) {
+                let a = px[3] as u16;
+                px[0] = ((px[0] as u16 * a) / 255) as u8;
+                px[1] = ((px[1] as u16 * a) / 255) as u8;
+                px[2] = ((px[2] as u16 * a) / 255) as u8;
+            }
+        }
+
+        Some(RawThumbPixels {
+            width: w,
+            height: h,
+            pixels,
+            has_alpha: any_alpha,
+        })
+    }
+}
+
+fn create_file_thumb_bitmap(
+    dc: &ID2D1DeviceContext5,
+    raw: &RawThumbPixels,
+) -> Option<ID2D1Bitmap1> {
+    if raw.width <= 0 || raw.height <= 0 {
+        return None;
+    }
+    let alpha_mode = if raw.has_alpha {
+        D2D1_ALPHA_MODE_PREMULTIPLIED
+    } else {
+        D2D1_ALPHA_MODE_IGNORE
+    };
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: alpha_mode,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+        colorContext: std::mem::ManuallyDrop::new(None),
+    };
+    unsafe {
+        dc.CreateBitmap(
+            D2D_SIZE_U {
+                width: raw.width as u32,
+                height: raw.height as u32,
+            },
+            Some(raw.pixels.as_ptr() as *const std::ffi::c_void),
+            (raw.width * 4) as u32,
+            &props,
+        )
+        .ok()
     }
 }
 
@@ -2515,6 +2882,26 @@ mod tests {
         assert!(fm.on_mouse_move(px + pw - 28.0, py + 23.0));
         assert!(!fm.on_mouse_move(px + pw - 28.0, py + 23.0));
         assert!(fm.on_mouse_move(px + 5.0, py + 5.0));
+    }
+
+    #[test]
+    fn fit_rect_preserves_aspect_ratio_for_portrait_and_landscape() {
+        let bounds = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: 200.0,
+            bottom: 100.0,
+        };
+        // Wide 16:9 image fits height (92px) and stays centered horizontally
+        let wide = fit_rect_preserve_aspect(bounds, 1600.0, 900.0, 4.0);
+        let wide_ratio = (wide.right - wide.left) / (wide.bottom - wide.top);
+        assert!((wide_ratio - (16.0 / 9.0)).abs() < 0.02);
+
+        // Tall portrait poster fits height (92px) without stretching horizontally
+        let tall = fit_rect_preserve_aspect(bounds, 600.0, 1200.0, 4.0);
+        let tall_ratio = (tall.right - tall.left) / (tall.bottom - tall.top);
+        assert!((tall_ratio - 0.5).abs() < 0.02);
+        assert!(tall.left > 50.0 && tall.right < 150.0);
     }
 
     #[test]

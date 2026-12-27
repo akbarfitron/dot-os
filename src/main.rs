@@ -2467,7 +2467,7 @@ fn main() {
             dirty = true;
             last_hidden_count = hidden_count;
         }
-        if thumbs.poll_ready() || widgets.take_dirty() {
+        if thumbs.poll_ready() || files_app.poll_thumbnails() || widgets.take_dirty() {
             dirty = true;
         }
         if is_animating || was_animating {
