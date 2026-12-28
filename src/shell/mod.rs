@@ -16,6 +16,7 @@ pub mod tray_apps;
 pub mod volume_osd;
 pub mod wa_listener;
 pub mod widgets;
+mod widgets_extra;
 
 pub use alt_tab::{enumerate_switchable_windows, AltTabSwitcher};
 pub use audio::AudioDevice;

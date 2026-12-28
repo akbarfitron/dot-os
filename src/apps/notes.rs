@@ -53,6 +53,9 @@ pub struct NothingNotes {
     copied_timer: f32,
     font_mode: FontMode,
     hover: NotesHover,
+    dragging_window: bool,
+    window_pos: Option<(f32, f32)>,
+    drag_offset: (f32, f32),
     screen_w: u32,
     screen_h: u32,
 }
@@ -96,6 +99,9 @@ impl NothingNotes {
             copied_timer: 0.0,
             font_mode: FontMode::default(),
             hover: NotesHover::None,
+            dragging_window: false,
+            window_pos: None,
+            drag_offset: (0.0, 0.0),
             screen_w,
             screen_h,
         }
@@ -112,8 +118,17 @@ impl NothingNotes {
     pub fn close(&mut self) {
         self.save();
         self.open = false;
+        self.dragging_window = false;
         self.hover = NotesHover::None;
         self.anim.set_target(0.0);
+    }
+
+    pub fn on_mouse_up(&mut self) {
+        self.dragging_window = false;
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragging_window
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -137,6 +152,9 @@ impl NothingNotes {
     pub fn set_screen_size(&mut self, screen_w: u32, screen_h: u32) {
         self.screen_w = screen_w;
         self.screen_h = screen_h;
+        if let Some((x, y)) = self.window_pos {
+            self.window_pos = Some(self.clamp_pos(x, y));
+        }
     }
 
     pub fn set_font_mode(&mut self, mode: FontMode) {
@@ -348,12 +366,27 @@ impl NothingNotes {
         }
     }
 
-    pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
+    fn panel_size(&self) -> (f32, f32) {
         let w = 720.0_f32.min((self.screen_w as f32 - 48.0).max(460.0));
         let h = 540.0_f32.min((self.screen_h as f32 - 96.0).max(380.0));
-        let x = (self.screen_w as f32 - w) * 0.5;
-        let y = (self.screen_h as f32 - h) * 0.5;
-        (x, y.max(30.0), w, h)
+        (w, h)
+    }
+
+    fn clamp_pos(&self, x: f32, y: f32) -> (f32, f32) {
+        let (w, h) = self.panel_size();
+        let max_x = (self.screen_w as f32 - w - 12.0).max(12.0);
+        let max_y = (self.screen_h as f32 - h - 12.0).max(48.0);
+        (x.clamp(12.0, max_x), y.clamp(48.0, max_y))
+    }
+
+    pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
+        let (w, h) = self.panel_size();
+        let (x, y) = self.window_pos.map(|(px, py)| self.clamp_pos(px, py)).unwrap_or_else(|| {
+            let cx = (self.screen_w as f32 - w) * 0.5;
+            let cy = ((self.screen_h as f32 - h) * 0.5).max(48.0);
+            (cx, cy)
+        });
+        (x, y, w, h)
     }
 
     pub fn visible_lines(&self) -> usize {
@@ -442,6 +475,14 @@ impl NothingNotes {
     }
 
     pub fn on_mouse_move(&mut self, x: f32, y: f32) -> bool {
+        if self.dragging_window && self.open {
+            let next_pos = self.clamp_pos(x - self.drag_offset.0, y - self.drag_offset.1);
+            if self.window_pos != Some(next_pos) {
+                self.window_pos = Some(next_pos);
+                return true;
+            }
+            return false;
+        }
         let next = self.hit_target(x, y);
         if next != self.hover {
             self.hover = next;
@@ -470,8 +511,11 @@ impl NothingNotes {
             NotesHover::Clear => self.clear(),
             NotesHover::Save => self.save(),
             NotesHover::None => {
-                // Click-to-position caret inside editor text area
-                if in_rect(x, y, px + 24.0, py + 126.0, px + pw - 24.0, py + ph - 58.0) {
+                if y <= py + 52.0 {
+                    self.dragging_window = true;
+                    self.drag_offset = (x - px, y - py);
+                } else if in_rect(x, y, px + 24.0, py + 126.0, px + pw - 24.0, py + ph - 58.0) {
+                    // Click-to-position caret inside editor text area
                     self.place_cursor_from_point(x, y);
                 }
             }
@@ -568,6 +612,19 @@ impl NothingNotes {
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
             }
+
+            // Top-center subtle window drag grip
+            let grip = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: px + pw * 0.5 - 20.0,
+                    top: py + 7.0,
+                    right: px + pw * 0.5 + 20.0,
+                    bottom: py + 10.5,
+                },
+                radiusX: 1.75,
+                radiusY: 1.75,
+            };
+            dc.FillRoundedRectangle(&grip, if self.dragging_window { &red } else { &border });
 
             // Centered circular close button
             let close_hov = self.hover == NotesHover::Close;
@@ -1150,6 +1207,23 @@ mod tests {
         assert_eq!(n.cursor_idx, "Pertama\nKedua".len());
         n.type_char('_');
         assert_eq!(n.content, "Pertama\nKedua_12345");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notes_title_bar_drags_window_smoothly() {
+        let dir = temp_notes_dir("drag_window");
+        let mut n = NothingNotes::new_in_dir(1920, 1080, &dir);
+        n.open_panel();
+        let (x0, y0, _, _) = n.panel_rect();
+        assert!(n.hit_test_click(x0 + 150.0, y0 + 22.0));
+        assert!(n.is_dragging());
+        assert!(n.on_mouse_move(x0 + 270.0, y0 + 92.0));
+        let (x1, y1, _, _) = n.panel_rect();
+        assert!((x1 - (x0 + 120.0)).abs() < 1.0);
+        assert!((y1 - (y0 + 70.0)).abs() < 1.0);
+        n.on_mouse_up();
+        assert!(!n.is_dragging());
         let _ = fs::remove_dir_all(&dir);
     }
 }

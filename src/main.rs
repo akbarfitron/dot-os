@@ -933,6 +933,8 @@ fn main() {
                 control_center.on_mouse_up();
                 notch.on_mouse_up();
                 customize.on_mouse_up();
+                calc_app.on_mouse_up();
+                notes_app.on_mouse_up();
                 if widgets.on_mouse_up() {
                     dirty = true;
                 }
@@ -992,6 +994,12 @@ fn main() {
                         control_center.dock_opacity = op;
                     }
                 }
+                if calc_app.open && calc_app.on_mouse_move(x, y) {
+                    dirty = true;
+                }
+                if notes_app.open && notes_app.on_mouse_move(x, y) {
+                    dirty = true;
+                }
                 if !fullscreen_game_now && !lockscreen.locked && !alt_tab.open {
                     let covered_by_panel = (calc_app.open && point_in_rect(x, y, calc_app.panel_rect()))
                         || (notes_app.open && point_in_rect(x, y, notes_app.panel_rect()))
@@ -1018,6 +1026,10 @@ fn main() {
                     if spotlight.scroll(step, screen_w, screen_h) {
                         dirty = true;
                     }
+                } else if widgets.picker_open {
+                    if widgets.scroll_picker(if delta > 0 { -1 } else { 1 }) {
+                        dirty = true;
+                    }
                 } else if tray_apps.open {
                     if tray_apps.scroll(step as i32) {
                         dirty = true;
@@ -1025,6 +1037,12 @@ fn main() {
                 } else if notes_app.open {
                     notes_app.scroll(step);
                     dirty = true;
+                } else if !fullscreen_game_now && !lockscreen.locked && !alt_tab.open {
+                    if let Some((cx, cy)) = cursor_pos() {
+                        if widgets.on_mouse_wheel(cx, cy, if delta > 0 { 1 } else { -1 }) {
+                            dirty = true;
+                        }
+                    }
                 }
             }
             if msg.message == WM_LBUTTONDOWN {
@@ -2172,6 +2190,8 @@ fn main() {
             control_center.on_mouse_up();
             notch.on_mouse_up();
             customize.on_mouse_up();
+            calc_app.on_mouse_up();
+            notes_app.on_mouse_up();
             if widgets.on_mouse_up() {
                 dirty = true;
             }
@@ -2349,10 +2369,13 @@ fn main() {
         let interactive = lockscreen.locked
             || alt_tab.open
             || calc_app.open
+            || calc_app.is_dragging()
             || notes_app.open
+            || notes_app.is_dragging()
             || spotlight.open
             || start_menu.open
             || customize.open
+            || customize.is_dragging()
             || notch.open
             || clock_popover.open
             || control_center.open

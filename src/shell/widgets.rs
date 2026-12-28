@@ -12,15 +12,18 @@
 
 use std::fs;
 use std::io::Write;
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::HANDLE;
-use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_FILL_MODE_WINDING, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext5, ID2D1RenderTarget, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_ROUNDED_RECT,
+    ID2D1DeviceContext5, ID2D1Geometry, ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_LAYER_OPTIONS1_NONE,
+    D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
@@ -36,6 +39,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use crate::config::COLOR_NOTHING_RED;
 use crate::gpu::{hex_color, FontPalette, SvgIconCache, FONT_MONO, FONT_NDOT, FONT_SANS, FONT_SERIF};
 use crate::motion::Spring1D;
+use crate::shell::widgets_extra::ExtraWidgetState;
 
 /// Minimum width or height (px) when corner-resizing a desktop widget.
 pub const WIDGET_MIN_SIZE: f32 = 136.0;
@@ -149,7 +153,7 @@ fn send_media_key(vk: VIRTUAL_KEY) {
     }
 }
 
-/// Available desktop widget types.
+/// Available desktop widget types (5 core + 20 adaptive resizable widgets = 25 total).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WidgetKind {
     Clock,
@@ -157,17 +161,95 @@ pub enum WidgetKind {
     Weather,
     QuickNote,
     Media,
+    // 01-05: Sistem & Performa PC
+    CpuLoad,
+    GpuTemp,
+    StorageDrives,
+    NetworkSpeed,
+    BatteryPower,
+    // 06-10: Waktu, Fokus & Kalender
+    AnalogClock,
+    WorldClock,
+    PomodoroFocus,
+    Stopwatch,
+    MiniCalendar,
+    // 11-15: Produktivitas & Catatan Cepat
+    ChecklistTodo,
+    CountdownEvent,
+    ClipboardVault,
+    MiniCalculator,
+    DailyQuote,
+    // 16-20: Kontrol, Media & Gaya Hidup
+    VolumeDial,
+    QuickLaunch4,
+    GamingPing,
+    PhotoFrame,
+    QuickActions,
 }
 
+const PICKER_CATEGORIES: [&str; 5] = ["SEMUA", "SISTEM", "WAKTU", "KERJA", "KONTROL"];
+const PICKER_VISIBLE_ROWS: usize = 6;
+
 impl WidgetKind {
-    /// All supported desktop widget kinds in picker display order.
-    pub const ALL: [WidgetKind; 5] = [
+    /// All 25 supported desktop widget kinds in picker display order.
+    pub const ALL: [WidgetKind; 25] = [
         WidgetKind::Clock,
         WidgetKind::SystemRam,
         WidgetKind::Weather,
         WidgetKind::QuickNote,
         WidgetKind::Media,
+        WidgetKind::CpuLoad,
+        WidgetKind::GpuTemp,
+        WidgetKind::StorageDrives,
+        WidgetKind::NetworkSpeed,
+        WidgetKind::BatteryPower,
+        WidgetKind::AnalogClock,
+        WidgetKind::WorldClock,
+        WidgetKind::PomodoroFocus,
+        WidgetKind::Stopwatch,
+        WidgetKind::MiniCalendar,
+        WidgetKind::ChecklistTodo,
+        WidgetKind::CountdownEvent,
+        WidgetKind::ClipboardVault,
+        WidgetKind::MiniCalculator,
+        WidgetKind::DailyQuote,
+        WidgetKind::VolumeDial,
+        WidgetKind::QuickLaunch4,
+        WidgetKind::GamingPing,
+        WidgetKind::PhotoFrame,
+        WidgetKind::QuickActions,
     ];
+
+    /// Category index matching `PICKER_CATEGORIES` (1=Sistem, 2=Waktu, 3=Kerja, 4=Kontrol).
+    pub fn category(self) -> usize {
+        match self {
+            WidgetKind::SystemRam
+            | WidgetKind::CpuLoad
+            | WidgetKind::GpuTemp
+            | WidgetKind::StorageDrives
+            | WidgetKind::NetworkSpeed
+            | WidgetKind::BatteryPower => 1,
+            WidgetKind::Clock
+            | WidgetKind::Weather
+            | WidgetKind::AnalogClock
+            | WidgetKind::WorldClock
+            | WidgetKind::PomodoroFocus
+            | WidgetKind::Stopwatch
+            | WidgetKind::MiniCalendar => 2,
+            WidgetKind::QuickNote
+            | WidgetKind::ChecklistTodo
+            | WidgetKind::CountdownEvent
+            | WidgetKind::ClipboardVault
+            | WidgetKind::MiniCalculator
+            | WidgetKind::DailyQuote => 3,
+            WidgetKind::Media
+            | WidgetKind::VolumeDial
+            | WidgetKind::QuickLaunch4
+            | WidgetKind::GamingPing
+            | WidgetKind::PhotoFrame
+            | WidgetKind::QuickActions => 4,
+        }
+    }
 
     /// Display label shown in the Widget Picker.
     pub fn label(self) -> &'static str {
@@ -177,6 +259,26 @@ impl WidgetKind {
             WidgetKind::Weather => "Cuaca Lokal",
             WidgetKind::QuickNote => "Catatan Cepat",
             WidgetKind::Media => "Kontrol Media",
+            WidgetKind::CpuLoad => "CPU Load Dial",
+            WidgetKind::GpuTemp => "GPU Temp & Load",
+            WidgetKind::StorageDrives => "Storage Drives",
+            WidgetKind::NetworkSpeed => "Network Speed",
+            WidgetKind::BatteryPower => "Battery & Power",
+            WidgetKind::AnalogClock => "Analog Clock",
+            WidgetKind::WorldClock => "World Clock",
+            WidgetKind::PomodoroFocus => "Pomodoro Focus",
+            WidgetKind::Stopwatch => "Stopwatch",
+            WidgetKind::MiniCalendar => "Mini Calendar",
+            WidgetKind::ChecklistTodo => "Checklist To-Do",
+            WidgetKind::CountdownEvent => "Countdown Event",
+            WidgetKind::ClipboardVault => "Clipboard Vault",
+            WidgetKind::MiniCalculator => "Mini Calculator",
+            WidgetKind::DailyQuote => "Daily Quote",
+            WidgetKind::VolumeDial => "Volume Dial",
+            WidgetKind::QuickLaunch4 => "Quick Launch 4",
+            WidgetKind::GamingPing => "Gaming Ping",
+            WidgetKind::PhotoFrame => "Photo Frame",
+            WidgetKind::QuickActions => "Quick Actions",
         }
     }
 
@@ -188,6 +290,26 @@ impl WidgetKind {
             WidgetKind::Weather => "Suhu lokal & prakiraan harian",
             WidgetKind::QuickNote => "Pratinjau otomatis Nothing Notes",
             WidgetKind::Media => "Putar / jeda & lompat trek cepat",
+            WidgetKind::CpuLoad => "Beban CPU real-time & grafik LED core",
+            WidgetKind::GpuTemp => "Suhu, beban & VRAM GPU saat kerja/game",
+            WidgetKind::StorageDrives => "Auto-detect kapasitas bebas SSD & HDD",
+            WidgetKind::NetworkSpeed => "Kecepatan unduh & unggah real-time",
+            WidgetKind::BatteryPower => "Binary Flip daya baterai & status AC",
+            WidgetKind::AnalogClock => "Jam analog minimalis dengan titik detik",
+            WidgetKind::WorldClock => "Pantau 1–4 zona waktu dunia sekaligus",
+            WidgetKind::PomodoroFocus => "Timer fokus 1-klik + preset 25/50/5m",
+            WidgetKind::Stopwatch => "Stopwatch cepat + catatan 4 lap",
+            WidgetKind::MiniCalendar => "Tanggal harian, mingguan & grid bulan",
+            WidgetKind::ChecklistTodo => "Binary Flip checklist tugas 1-klik",
+            WidgetKind::CountdownEvent => "Hitung mundur jadwal / deadline penting",
+            WidgetKind::ClipboardVault => "Riwayat 3 teks terakhir + 1-klik salin",
+            WidgetKind::MiniCalculator => "Hitung cepat langsung di desktop",
+            WidgetKind::DailyQuote => "Kutipan editorial harian Newsreader",
+            WidgetKind::VolumeDial => "Scroll / klik atur volume master PC",
+            WidgetKind::QuickLaunch4 => "4 pintasan aplikasi favorit 1-klik",
+            WidgetKind::GamingPing => "Cek ping & kestabilan koneksi live",
+            WidgetKind::PhotoFrame => "Bingkai visual galeri interaktif",
+            WidgetKind::QuickActions => "Lock, Screenshot, Sleep & Mute 1-klik",
         }
     }
 
@@ -199,17 +321,57 @@ impl WidgetKind {
             WidgetKind::Weather => "weather",
             WidgetKind::QuickNote => "notes",
             WidgetKind::Media => "music",
+            WidgetKind::CpuLoad => "task_manager",
+            WidgetKind::GpuTemp => "nvidia",
+            WidgetKind::StorageDrives => "disk_cleanup",
+            WidgetKind::NetworkSpeed => "cloudflare",
+            WidgetKind::BatteryPower => "power",
+            WidgetKind::AnalogClock => "clock",
+            WidgetKind::WorldClock => "browser",
+            WidgetKind::PomodoroFocus => "recorder",
+            WidgetKind::Stopwatch => "clock",
+            WidgetKind::MiniCalendar => "calendar",
+            WidgetKind::ChecklistTodo => "list",
+            WidgetKind::CountdownEvent => "calendar",
+            WidgetKind::ClipboardVault => "notes",
+            WidgetKind::MiniCalculator => "calculator",
+            WidgetKind::DailyQuote => "notes",
+            WidgetKind::VolumeDial => "headphones",
+            WidgetKind::QuickLaunch4 => "layout_grid",
+            WidgetKind::GamingPing => "game_bar",
+            WidgetKind::PhotoFrame => "gallery",
+            WidgetKind::QuickActions => "lock",
         }
     }
 
     /// Sensible initial size preset when newly added to the desktop.
     pub fn default_size(self) -> WidgetSize {
         match self {
-            WidgetKind::Clock => WidgetSize::Small1x1,
-            WidgetKind::SystemRam => WidgetSize::Wide2x1,
-            WidgetKind::Weather => WidgetSize::Small1x1,
-            WidgetKind::QuickNote => WidgetSize::Wide2x1,
-            WidgetKind::Media => WidgetSize::Wide2x1,
+            WidgetKind::Clock
+            | WidgetKind::Weather
+            | WidgetKind::CpuLoad
+            | WidgetKind::BatteryPower
+            | WidgetKind::AnalogClock
+            | WidgetKind::Stopwatch
+            | WidgetKind::VolumeDial => WidgetSize::Small1x1,
+            WidgetKind::MiniCalendar
+            | WidgetKind::ChecklistTodo
+            | WidgetKind::ClipboardVault
+            | WidgetKind::MiniCalculator
+            | WidgetKind::PhotoFrame => WidgetSize::Large2x2,
+            WidgetKind::SystemRam
+            | WidgetKind::QuickNote
+            | WidgetKind::Media
+            | WidgetKind::GpuTemp
+            | WidgetKind::StorageDrives
+            | WidgetKind::NetworkSpeed
+            | WidgetKind::WorldClock
+            | WidgetKind::PomodoroFocus
+            | WidgetKind::CountdownEvent
+            | WidgetKind::DailyQuote
+            | WidgetKind::QuickLaunch4
+            | WidgetKind::GamingPing
+            | WidgetKind::QuickActions => WidgetSize::Wide2x1,
         }
     }
 }
@@ -304,6 +466,7 @@ enum HoverControl {
     EditBarAdd,
     EditBarDone,
     PickerClose,
+    PickerCategory(usize),
     PickerRow(usize),
     PickerEditToggle,
     PickerReset,
@@ -472,6 +635,44 @@ fn rects_overlap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
         && a.1 + a.3 + 8.0 > b.1
 }
 
+/// Subtracts an occluder rectangle `cut` from visible rectangle `r`, pushing up to 4 non-overlapping
+/// remaining sub-rectangles into `out`.
+fn subtract_rect(
+    r: (f32, f32, f32, f32),
+    cut: (f32, f32, f32, f32),
+    out: &mut Vec<(f32, f32, f32, f32)>,
+) {
+    let (rx, ry, rw, rh) = r;
+    let rr = rx + rw;
+    let rb = ry + rh;
+    let (cx, cy, cw, ch) = cut;
+    let cr = cx + cw;
+    let cb = cy + ch;
+
+    if cw <= 0.0 || ch <= 0.0 || rr <= cx || rx >= cr || rb <= cy || ry >= cb {
+        out.push(r);
+        return;
+    }
+
+    let ix0 = rx.max(cx);
+    let iy0 = ry.max(cy);
+    let ix1 = rr.min(cr);
+    let iy1 = rb.min(cb);
+
+    if iy0 > ry + 2.0 {
+        out.push((rx, ry, rw, iy0 - ry));
+    }
+    if rb > iy1 + 2.0 {
+        out.push((rx, iy1, rw, rb - iy1));
+    }
+    if ix0 > rx + 2.0 && iy1 > iy0 + 2.0 {
+        out.push((rx, iy0, ix0 - rx, iy1 - iy0));
+    }
+    if rr > ix1 + 2.0 && iy1 > iy0 + 2.0 {
+        out.push((ix1, iy0, rr - ix1, iy1 - iy0));
+    }
+}
+
 /// Interactive Desktop Widgets manager (render, drag-to-arrange, corner resize, preset cycle, picker).
 #[derive(Debug, Clone)]
 pub struct DesktopWidgets {
@@ -486,6 +687,8 @@ pub struct DesktopWidgets {
     occluders: Vec<(f32, f32, f32, f32)>,
     interaction: Interaction,
     hover: HoverControl,
+    picker_category: usize,
+    picker_scroll: usize,
     picker_anim: Spring1D,
     edit_anim: Spring1D,
     ram: RamSnapshot,
@@ -494,6 +697,7 @@ pub struct DesktopWidgets {
     last_note_poll: Instant,
     media_playing: bool,
     eq_phase: f32,
+    extra: ExtraWidgetState,
     dirty_flag: bool,
 }
 
@@ -528,6 +732,7 @@ impl DesktopWidgets {
         } else {
             "Fokus Hari Ini\n• Desktop bersih & ringan\n• Alt+Space untuk Spotlight".to_string()
         };
+        let extra = ExtraWidgetState::new(&storage_path);
         Self {
             enabled: true,
             edit_mode: false,
@@ -540,6 +745,8 @@ impl DesktopWidgets {
             occluders: Vec::new(),
             interaction: Interaction::None,
             hover: HoverControl::None,
+            picker_category: 0,
+            picker_scroll: 0,
             picker_anim: Spring1D::new(0.0),
             edit_anim: Spring1D::new(0.0),
             ram,
@@ -548,6 +755,7 @@ impl DesktopWidgets {
             last_note_poll: Instant::now(),
             media_playing: true,
             eq_phase: 0.0,
+            extra,
             dirty_flag: true,
         }
     }
@@ -596,6 +804,7 @@ impl DesktopWidgets {
         if matches!(
             self.hover,
             HoverControl::PickerClose
+                | HoverControl::PickerCategory(_)
                 | HoverControl::PickerRow(_)
                 | HoverControl::PickerEditToggle
                 | HoverControl::PickerReset
@@ -619,9 +828,12 @@ impl DesktopWidgets {
         !matches!(self.interaction, Interaction::None)
     }
 
-    /// Returns `true` when widget modal/edit springs are actively animating.
+    /// Returns `true` when widget modal/edit springs or active timers are animating.
     pub fn is_animating(&self) -> bool {
-        !self.picker_anim.is_settled() || !self.edit_anim.is_settled() || self.is_dragging()
+        !self.picker_anim.is_settled()
+            || !self.edit_anim.is_settled()
+            || self.is_dragging()
+            || (self.enabled && self.extra.is_timer_active())
     }
 
     /// Returns and clears the internal dirty flag (set when RAM/note telemetry refreshes).
@@ -769,11 +981,73 @@ impl DesktopWidgets {
 
     /// Bounding rectangle `(x, y, w, h)` of the floating `TAMBAH WIDGET` picker modal.
     pub fn picker_rect(&self) -> (f32, f32, f32, f32) {
-        let pw = 396.0;
-        let ph = 456.0;
+        let pw = 480.0_f32.min((self.screen_w as f32 - 32.0).max(360.0));
+        let ph = 548.0_f32.min((self.screen_h as f32 - 96.0).max(440.0));
         let px = ((self.screen_w as f32 - pw) * 0.5).max(16.0);
-        let py = ((self.screen_h as f32 - ph) * 0.48).max(60.0);
+        let py = ((self.screen_h as f32 - ph) * 0.48).max(56.0);
         (px, py, pw, ph)
+    }
+
+    fn picker_filtered_kinds(&self) -> Vec<WidgetKind> {
+        if self.picker_category == 0 {
+            WidgetKind::ALL.to_vec()
+        } else {
+            WidgetKind::ALL
+                .iter()
+                .copied()
+                .filter(|k| k.category() == self.picker_category)
+                .collect()
+        }
+    }
+
+    fn picker_category_rect(&self, idx: usize) -> (f32, f32, f32, f32) {
+        let (px, py, pw, _) = self.picker_rect();
+        let inner_w = pw - 36.0;
+        let gap = 6.0;
+        let tab_w = (inner_w - gap * (PICKER_CATEGORIES.len() as f32 - 1.0))
+            / PICKER_CATEGORIES.len() as f32;
+        (px + 18.0 + idx as f32 * (tab_w + gap), py + 70.0, tab_w, 28.0)
+    }
+
+    /// Scrolls the 25-widget picker list by `delta_rows` (negative = up, positive = down).
+    pub fn scroll_picker(&mut self, delta_rows: isize) -> bool {
+        if !self.picker_open {
+            return false;
+        }
+        let total = self.picker_filtered_kinds().len();
+        let max_off = total.saturating_sub(PICKER_VISIBLE_ROWS);
+        let next = if delta_rows < 0 {
+            self.picker_scroll.saturating_sub((-delta_rows) as usize)
+        } else {
+            (self.picker_scroll + delta_rows as usize).min(max_off)
+        };
+        if next != self.picker_scroll {
+            self.picker_scroll = next;
+            self.dirty_flag = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Handles mouse wheel over visible desktop widgets (e.g. VolumeDial / QuickActions).
+    pub fn on_mouse_wheel(&mut self, x: f32, y: f32, delta_steps: i8) -> bool {
+        if !self.enabled || self.picker_open || self.edit_mode || self.is_point_occluded(x, y) {
+            return false;
+        }
+        let hit = self
+            .widgets
+            .iter()
+            .rev()
+            .find(|w| self.is_widget_visible(w) && pt_in(x, y, (w.x, w.y, w.w, w.h)))
+            .cloned();
+        if let Some(w) = hit {
+            if self.extra.handle_wheel(&w, delta_steps) {
+                self.dirty_flag = true;
+                return true;
+            }
+        }
+        false
     }
 
     fn edit_bar_rect(&self) -> (f32, f32, f32, f32) {
@@ -846,9 +1120,9 @@ impl DesktopWidgets {
         (px + pw - 40.0, py + 16.0, 24.0, 24.0)
     }
 
-    fn picker_row_rect(&self, idx: usize) -> (f32, f32, f32, f32) {
+    fn picker_row_rect(&self, visible_slot: usize) -> (f32, f32, f32, f32) {
         let (px, py, pw, _) = self.picker_rect();
-        (px + 18.0, py + 76.0 + idx as f32 * 60.0, pw - 36.0, 52.0)
+        (px + 18.0, py + 110.0 + visible_slot as f32 * 60.0, pw - 44.0, 52.0)
     }
 
     fn picker_edit_toggle_rect(&self) -> (f32, f32, f32, f32) {
@@ -861,29 +1135,69 @@ impl DesktopWidgets {
         (px + pw - 150.0, py + ph - 52.0, 132.0, 34.0)
     }
 
-    /// Returns `true` when widget `w` should render and receive pointer events.
-    /// Occluded widgets stay hidden behind open desktop windows unless edit mode, picker, or drag is active.
-    pub fn is_widget_visible(&self, w: &DesktopWidgetInstance) -> bool {
-        if self.picker_open || self.edit_mode || self.is_dragging() {
-            return true;
+    /// Computes the exact uncovered sub-rectangles of widget `w` after subtracting all desktop
+    /// window occluders lying above `WorkerW`/`Progman`.
+    /// When edit mode, picker, or dragging is active, the entire widget rectangle is visible.
+    pub fn visible_subrects(&self, w: &DesktopWidgetInstance) -> Vec<(f32, f32, f32, f32)> {
+        let base = (w.x, w.y, w.w, w.h);
+        if self.picker_open || self.edit_mode || self.is_dragging() || self.occluders.is_empty() {
+            return vec![base];
         }
-        !self.occluders.iter().any(|&(ox, oy, ow, oh)| {
-            ow > 0.0
-                && oh > 0.0
-                && w.x < ox + ow
-                && w.x + w.w > ox
-                && w.y < oy + oh
-                && w.y + w.h > oy
-        })
+        let mut pieces = vec![base];
+        let mut next = Vec::new();
+        for &occ in &self.occluders {
+            next.clear();
+            for piece in &pieces {
+                subtract_rect(*piece, occ, &mut next);
+            }
+            std::mem::swap(&mut pieces, &mut next);
+            if pieces.is_empty() || pieces.len() > 64 {
+                break;
+            }
+        }
+        pieces
+            .into_iter()
+            .filter(|&(_, _, rw, rh)| rw > 2.0 && rh > 2.0)
+            .collect()
+    }
+
+    /// Returns `true` when `(x, y)` is covered by an active desktop window above the desktop.
+    pub fn is_point_occluded(&self, x: f32, y: f32) -> bool {
+        if self.picker_open || self.edit_mode || self.is_dragging() {
+            return false;
+        }
+        self.occluders
+            .iter()
+            .any(|&(ox, oy, ow, oh)| ow > 0.0 && oh > 0.0 && pt_in(x, y, (ox, oy, ow, oh)))
+    }
+
+    /// Returns `true` when at least part of widget `w` is uncovered and should render.
+    /// Partially overlapped widgets remain visible on their uncovered region via D2D geometric masking.
+    pub fn is_widget_visible(&self, w: &DesktopWidgetInstance) -> bool {
+        !self.visible_subrects(w).is_empty()
+    }
+
+    fn widget_visibility_signature(&self) -> Vec<Vec<(i32, i32, i32, i32)>> {
+        self.widgets
+            .iter()
+            .map(|w| {
+                self.visible_subrects(w)
+                    .into_iter()
+                    .map(|(x, y, rw, rh)| (x.round() as i32, y.round() as i32, rw.round() as i32, rh.round() as i32))
+                    .collect()
+            })
+            .collect()
     }
 
     /// Updates desktop window occluder rectangles `(x, y, w, h)` lying above `WorkerW`/`Progman`.
-    /// Returns `true` ONLY when at least one widget's visibility or hover state actually changed.
+    /// Returns `true` ONLY when at least one widget's visible/masked region or hover state actually changed.
     pub fn set_occluders(&mut self, rects: &[(f32, f32, f32, f32)]) -> bool {
-        let before: Vec<bool> = self.widgets.iter().map(|w| self.is_widget_visible(w)).collect();
+        let before_vis: Vec<bool> = self.widgets.iter().map(|w| self.is_widget_visible(w)).collect();
+        let before_sig = self.widget_visibility_signature();
         self.occluders.clear();
         self.occluders.extend_from_slice(rects);
-        let after: Vec<bool> = self.widgets.iter().map(|w| self.is_widget_visible(w)).collect();
+        let after_vis: Vec<bool> = self.widgets.iter().map(|w| self.is_widget_visible(w)).collect();
+        let after_sig = self.widget_visibility_signature();
 
         let mut hover_cleared = false;
         if let Some(hid) = self.hovered_widget_id() {
@@ -898,13 +1212,13 @@ impl DesktopWidgets {
             }
         }
 
-        let changed = before != after || hover_cleared;
+        let changed = before_sig != after_sig || hover_cleared;
         if changed {
             let ram_became_visible = self
                 .widgets
                 .iter()
                 .enumerate()
-                .any(|(i, w)| w.kind == WidgetKind::SystemRam && !before[i] && after[i]);
+                .any(|(i, w)| w.kind == WidgetKind::SystemRam && !before_vis[i] && after_vis[i]);
             if ram_became_visible {
                 self.ram = query_ram_snapshot();
                 self.last_ram_poll = Instant::now();
@@ -914,7 +1228,7 @@ impl DesktopWidgets {
         changed
     }
 
-    /// Returns `true` when `(x, y)` lies over any visible interactive widget, edit bar, active drag, or picker modal.
+    /// Returns `true` when `(x, y)` lies over any visible uncovered interactive widget, edit bar, active drag, or picker modal.
     pub fn point_over_widgets(&self, x: f32, y: f32) -> bool {
         if self.is_dragging() {
             return true;
@@ -928,6 +1242,9 @@ impl DesktopWidgets {
         if self.edit_mode && pt_in(x, y, self.edit_bar_rect()) {
             return true;
         }
+        if self.is_point_occluded(x, y) {
+            return false;
+        }
         self.widgets
             .iter()
             .any(|w| self.is_widget_visible(w) && pt_in(x, y, (w.x, w.y, w.w, w.h)))
@@ -940,8 +1257,25 @@ impl DesktopWidgets {
                 self.close_picker();
                 return true;
             }
-            for (idx, kind) in WidgetKind::ALL.iter().copied().enumerate() {
-                if pt_in(x, y, self.picker_row_rect(idx)) {
+            for cat in 0..PICKER_CATEGORIES.len() {
+                if pt_in(x, y, self.picker_category_rect(cat)) {
+                    self.picker_category = cat;
+                    self.picker_scroll = 0;
+                    self.dirty_flag = true;
+                    return true;
+                }
+            }
+            let filtered = self.picker_filtered_kinds();
+            let max_off = filtered.len().saturating_sub(PICKER_VISIBLE_ROWS);
+            let scroll = self.picker_scroll.min(max_off);
+            for (slot, kind) in filtered
+                .iter()
+                .copied()
+                .skip(scroll)
+                .take(PICKER_VISIBLE_ROWS)
+                .enumerate()
+            {
+                if pt_in(x, y, self.picker_row_rect(slot)) {
                     self.enabled = true;
                     self.add_widget(kind);
                     self.edit_mode = true;
@@ -984,6 +1318,10 @@ impl DesktopWidgets {
             }
         }
 
+        if self.is_point_occluded(x, y) {
+            return false;
+        }
+
         // Hit-test topmost visible widget first.
         let hit_id = self
             .widgets
@@ -1021,21 +1359,29 @@ impl DesktopWidgets {
             return true;
         }
 
-        if !self.edit_mode && w_snapshot.kind == WidgetKind::Media {
-            let (prev_r, play_r, next_r) = Self::media_button_rects(&w_snapshot);
-            if prev_r.is_some_and(|r| pt_in(x, y, r)) {
-                send_media_key(VK_MEDIA_PREV_TRACK);
-                self.dirty_flag = true;
-                return true;
-            }
-            if pt_in(x, y, play_r) {
-                send_media_key(VK_MEDIA_PLAY_PAUSE);
-                self.media_playing = !self.media_playing;
-                self.dirty_flag = true;
-                return true;
-            }
-            if next_r.is_some_and(|r| pt_in(x, y, r)) {
-                send_media_key(VK_MEDIA_NEXT_TRACK);
+        if !self.edit_mode {
+            if w_snapshot.kind == WidgetKind::Media {
+                let (prev_r, play_r, next_r) = Self::media_button_rects(&w_snapshot);
+                if prev_r.is_some_and(|r| pt_in(x, y, r)) {
+                    send_media_key(VK_MEDIA_PREV_TRACK);
+                    self.dirty_flag = true;
+                    return true;
+                }
+                if pt_in(x, y, play_r) {
+                    send_media_key(VK_MEDIA_PLAY_PAUSE);
+                    self.media_playing = !self.media_playing;
+                    self.dirty_flag = true;
+                    return true;
+                }
+                if next_r.is_some_and(|r| pt_in(x, y, r)) {
+                    send_media_key(VK_MEDIA_NEXT_TRACK);
+                    self.dirty_flag = true;
+                    return true;
+                }
+            } else if self
+                .extra
+                .handle_click(&w_snapshot, x, y, &self.storage_path)
+            {
                 self.dirty_flag = true;
                 return true;
             }
@@ -1119,9 +1465,15 @@ impl DesktopWidgets {
             if pt_in(x, y, self.picker_close_rect()) {
                 return HoverControl::PickerClose;
             }
-            for idx in 0..WidgetKind::ALL.len() {
-                if pt_in(x, y, self.picker_row_rect(idx)) {
-                    return HoverControl::PickerRow(idx);
+            for cat in 0..PICKER_CATEGORIES.len() {
+                if pt_in(x, y, self.picker_category_rect(cat)) {
+                    return HoverControl::PickerCategory(cat);
+                }
+            }
+            let vis_count = self.picker_filtered_kinds().len().min(PICKER_VISIBLE_ROWS);
+            for slot in 0..vis_count {
+                if pt_in(x, y, self.picker_row_rect(slot)) {
+                    return HoverControl::PickerRow(slot);
                 }
             }
             if pt_in(x, y, self.picker_edit_toggle_rect()) {
@@ -1144,6 +1496,10 @@ impl DesktopWidgets {
             if pt_in(x, y, self.edit_bar_done_rect()) {
                 return HoverControl::EditBarDone;
             }
+        }
+
+        if self.is_point_occluded(x, y) {
+            return HoverControl::None;
         }
 
         for w in self.widgets.iter().rev() {
@@ -1247,6 +1603,29 @@ impl DesktopWidgets {
             }
             self.last_note_poll = now;
         }
+
+        let occ_ref = &self.occluders;
+        let reveal_all = self.picker_open || self.edit_mode || self.is_dragging();
+        if self.extra.step(dt, &self.widgets, |w| {
+            if reveal_all || occ_ref.is_empty() {
+                return true;
+            }
+            let mut pieces = vec![(w.x, w.y, w.w, w.h)];
+            let mut next = Vec::new();
+            for &occ in occ_ref {
+                next.clear();
+                for p in &pieces {
+                    subtract_rect(*p, occ, &mut next);
+                }
+                std::mem::swap(&mut pieces, &mut next);
+                if pieces.is_empty() {
+                    return false;
+                }
+            }
+            pieces.iter().any(|&(_, _, rw, rh)| rw > 2.0 && rh > 2.0)
+        }) {
+            self.dirty_flag = true;
+        }
     }
 
     fn hovered_widget_id(&self) -> Option<u32> {
@@ -1269,7 +1648,8 @@ impl DesktopWidgets {
         }
     }
 
-    /// Renders all enabled desktop widgets, edit-mode HUD, and the floating `TAMBAH WIDGET` picker.
+    /// Renders all enabled desktop widgets (with exact D2D geometric masking when partially
+    /// overlapped by an active window), edit-mode HUD, and the floating `TAMBAH WIDGET` picker.
     pub fn render(
         &self,
         dc: &ID2D1DeviceContext5,
@@ -1280,8 +1660,19 @@ impl DesktopWidgets {
     ) {
         if self.enabled {
             for w in &self.widgets {
-                if self.is_widget_visible(w) {
+                let subrects = self.visible_subrects(w);
+                if subrects.is_empty() {
+                    continue;
+                }
+                let fully_unoccluded = subrects.len() == 1
+                    && (subrects[0].0 - w.x).abs() < 0.5
+                    && (subrects[0].1 - w.y).abs() < 0.5
+                    && (subrects[0].2 - w.w).abs() < 0.5
+                    && (subrects[0].3 - w.h).abs() < 0.5;
+                if fully_unoccluded {
                     self.render_widget(dc, fonts, svgs, w, time_hm, date_line);
+                } else {
+                    self.render_widget_masked(dc, fonts, svgs, w, &subrects, time_hm, date_line);
                 }
             }
             if self.edit_anim.value > 0.02 {
@@ -1290,6 +1681,63 @@ impl DesktopWidgets {
         }
         if self.picker_anim.value > 0.02 {
             self.render_picker(dc, fonts, svgs, self.picker_anim.value.clamp(0.0, 1.0));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_widget_masked(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        fonts: &FontPalette,
+        svgs: &SvgIconCache,
+        w: &DesktopWidgetInstance,
+        subrects: &[(f32, f32, f32, f32)],
+        time_hm: &str,
+        date_line: &str,
+    ) {
+        unsafe {
+            let Ok(factory) = dc.GetFactory() else {
+                return;
+            };
+            let mut geoms: Vec<Option<ID2D1Geometry>> = Vec::with_capacity(subrects.len());
+            for &(rx, ry, rw, rh) in subrects {
+                let r = D2D_RECT_F {
+                    left: rx,
+                    top: ry,
+                    right: rx + rw,
+                    bottom: ry + rh,
+                };
+                if let Ok(rg) = factory.CreateRectangleGeometry(&r) {
+                    geoms.push(Some(rg.into()));
+                }
+            }
+            if geoms.is_empty() {
+                return;
+            }
+            let Ok(group) = factory.CreateGeometryGroup(D2D1_FILL_MODE_WINDING, &geoms) else {
+                return;
+            };
+            let mask_geom: ID2D1Geometry = group.into();
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: D2D_RECT_F {
+                    left: w.x - 4.0,
+                    top: w.y - 4.0,
+                    right: w.x + w.w + 4.0,
+                    bottom: w.y + w.h + 4.0,
+                },
+                geometricMask: ManuallyDrop::new(Some(mask_geom)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_ALIASED,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&params, None);
+            self.render_widget(dc, fonts, svgs, w, time_hm, date_line);
+            dc.PopLayer();
+            let mut p = params;
+            ManuallyDrop::drop(&mut p.geometricMask);
+            ManuallyDrop::drop(&mut p.opacityBrush);
         }
     }
 
@@ -1389,6 +1837,10 @@ impl DesktopWidgets {
                 }
                 WidgetKind::Media => {
                     self.render_media_body(dc, fonts, svgs, w, &white, &muted, &red, &inner_card);
+                }
+                _ => {
+                    self.extra
+                        .render_body(dc, fonts, svgs, w, &white, &muted, &red, &inner_card);
                 }
             }
 
@@ -3008,7 +3460,7 @@ impl DesktopWidgets {
             }
             if let Ok(sf) = fonts.format(FONT_MONO, 9.5, true, false) {
                 let sub: Vec<u16> = format!(
-                    "{} WIDGET AKTIF · SERET & UBAH UKURAN BEBAS",
+                    "{} WIDGET AKTIF · 25 OPSI · SCROLL & RESIZE BEBAS",
                     self.widgets.len()
                 )
                 .encode_utf16()
@@ -3027,6 +3479,54 @@ impl DesktopWidgets {
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
+            }
+
+            // 5 Category Filter Tabs
+            for (ci, clbl) in PICKER_CATEGORIES.iter().enumerate() {
+                let tr = self.picker_category_rect(ci);
+                let active = self.picker_category == ci;
+                let hovered = self.hover == HoverControl::PickerCategory(ci);
+                let trr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: tr.0,
+                        top: tr.1 + offset_y,
+                        right: tr.0 + tr.2,
+                        bottom: tr.1 + offset_y + tr.3,
+                    },
+                    radiusX: 14.0,
+                    radiusY: 14.0,
+                };
+                dc.FillRoundedRectangle(
+                    &trr,
+                    if active {
+                        &white
+                    } else if hovered {
+                        &row_hov
+                    } else {
+                        &row_bg
+                    },
+                );
+                if active {
+                    dc.DrawRoundedRectangle(&trr, &red, 1.0, None);
+                }
+                if let Ok(tf) = fonts.format(FONT_MONO, 9.0, true, true) {
+                    let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    let u: Vec<u16> = clbl.encode_utf16().collect();
+                    let brush_ref = if active {
+                        dc.CreateSolidColorBrush(&hex_color(0x000000, alpha), None).ok()
+                    } else {
+                        None
+                    };
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &u,
+                        &tf,
+                        &trr.rect,
+                        brush_ref.as_ref().unwrap_or(&muted),
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
             }
 
             // Close `[×]` button
@@ -3065,11 +3565,21 @@ impl DesktopWidgets {
                 );
             }
 
-            // 5 Widget Rows
-            for (idx, kind) in WidgetKind::ALL.iter().copied().enumerate() {
-                let r = self.picker_row_rect(idx);
+            // Scrollable Filtered Widget Rows (6 visible at once)
+            let filtered = self.picker_filtered_kinds();
+            let max_off = filtered.len().saturating_sub(PICKER_VISIBLE_ROWS);
+            let scroll = self.picker_scroll.min(max_off);
+
+            for (slot, kind) in filtered
+                .iter()
+                .copied()
+                .skip(scroll)
+                .take(PICKER_VISIBLE_ROWS)
+                .enumerate()
+            {
+                let r = self.picker_row_rect(slot);
                 let ry = r.1 + offset_y;
-                let hovered = self.hover == HoverControl::PickerRow(idx);
+                let hovered = self.hover == HoverControl::PickerRow(slot);
                 let rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: r.0,
@@ -3164,6 +3674,47 @@ impl DesktopWidgets {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
                 }
+            }
+
+            // Scrollbar track + thumb when list overflows 6 rows
+            if filtered.len() > PICKER_VISIBLE_ROWS {
+                let track_x = px + pw - 16.0;
+                let track_top = py + 110.0;
+                let track_h = PICKER_VISIBLE_ROWS as f32 * 60.0 - 8.0;
+                dc.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: track_x,
+                            top: track_top,
+                            right: track_x + 4.0,
+                            bottom: track_top + track_h,
+                        },
+                        radiusX: 2.0,
+                        radiusY: 2.0,
+                    },
+                    &row_bg,
+                );
+                let thumb_h =
+                    (track_h * (PICKER_VISIBLE_ROWS as f32 / filtered.len() as f32)).max(28.0);
+                let frac = if max_off > 0 {
+                    scroll as f32 / max_off as f32
+                } else {
+                    0.0
+                };
+                let thumb_y = track_top + frac * (track_h - thumb_h);
+                dc.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: track_x,
+                            top: thumb_y,
+                            right: track_x + 4.0,
+                            bottom: thumb_y + thumb_h,
+                        },
+                        radiusX: 2.0,
+                        radiusY: 2.0,
+                    },
+                    &red,
+                );
             }
 
             // Footer buttons: MODE EDIT + RESET DEFAULT
@@ -3529,6 +4080,60 @@ mod tests {
         assert!(dw.set_occluders(&[]));
         assert!(dw.is_widget_visible(&clk));
         assert!(dw.is_widget_visible(&ram));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_occlusion_keeps_uncovered_widget_region_visible_and_interactive() {
+        let path = temp_widgets_path("partial_occlude");
+        let dir = path.parent().unwrap().to_path_buf();
+        let mut dw = DesktopWidgets::new_with_path(1920, 1080, path);
+        let ram = dw.widgets[1].clone(); // Wide 328x156
+
+        // Cover ONLY the left half of SystemRam widget.
+        let left_half_cover = [(ram.x - 20.0, ram.y - 10.0, ram.w * 0.5 + 20.0, ram.h + 20.0)];
+        assert!(dw.set_occluders(&left_half_cover));
+
+        // Widget must STILL be visible on its uncovered right half!
+        assert!(dw.is_widget_visible(&ram));
+        let subs = dw.visible_subrects(&ram);
+        assert_eq!(subs.len(), 1);
+        assert!(subs[0].0 >= ram.x + ram.w * 0.5 - 1.0);
+
+        // Covered left half is click-through; uncovered right half remains interactive.
+        let covered_pt = (ram.x + 20.0, ram.y + 40.0);
+        let uncovered_pt = (ram.x + ram.w - 20.0, ram.y + 40.0);
+        assert!(!dw.point_over_widgets(covered_pt.0, covered_pt.1));
+        assert!(dw.point_over_widgets(uncovered_pt.0, uncovered_pt.1));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn all_25_widgets_can_be_added_filtered_scrolled_and_resized() {
+        let path = temp_widgets_path("all25");
+        let dir = path.parent().unwrap().to_path_buf();
+        let mut dw = DesktopWidgets::new_with_path(1920, 1080, path);
+        assert_eq!(WidgetKind::ALL.len(), 25);
+
+        dw.open_picker();
+        assert!(dw.scroll_picker(3));
+        assert!(dw.scroll_picker(-3));
+
+        // Filter category 1 (Sistem) -> 6 widgets including CpuLoad.
+        let cat1 = dw.picker_category_rect(1);
+        assert!(dw.on_mouse_down(cat1.0 + 10.0, cat1.1 + 10.0));
+        assert_eq!(dw.picker_filtered_kinds().len(), 6);
+
+        // Add all 20 new widgets and verify every single one cycles sizes cleanly.
+        for &kind in &WidgetKind::ALL[5..] {
+            let id = dw.add_widget(kind);
+            let before = dw.widgets.iter().find(|w| w.id == id).unwrap().size_preset;
+            assert!(dw.cycle_widget_size(id));
+            let after = dw.widgets.iter().find(|w| w.id == id).unwrap().size_preset;
+            assert_eq!(after, before.next());
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

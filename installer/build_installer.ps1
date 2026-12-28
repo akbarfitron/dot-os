@@ -1,6 +1,18 @@
+param(
+    [string]$Version = ""
+)
+
 $ErrorActionPreference = "Stop"
 
 $root = "F:\NOTHING-OS"
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $cargoToml = Get-Content (Join-Path $root "Cargo.toml") -Raw
+    if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+        $Version = $Matches[1]
+    } else {
+        $Version = "1.1.0"
+    }
+}
 $dist = Join-Path $root "dist"
 $stage = Join-Path $dist "_stage"
 $srcExe = Join-Path $root "target\release\nothing-os.exe"
@@ -191,10 +203,10 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $payloadZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 Write-Output "Created payload.zip ($((Get-Item $payloadZip).Length) bytes)"
 
-# 5. Compile single-file NothingDesktopOS-Setup-v1.0.0.exe using built-in .NET 4.x csc.exe
+# 5. Compile single-file NothingDesktopOS-Setup-v<Version>.exe using built-in .NET 4.x csc.exe
 $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $csc)) { $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
-$outSetup = Join-Path $dist "NothingDesktopOS-Setup-v1.0.0.exe"
+$outSetup = Join-Path $dist "NothingDesktopOS-Setup-v$Version.exe"
 
 & $csc /nologo /target:winexe /optimize+ /platform:anycpu `
     "/out:$outSetup" `

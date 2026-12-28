@@ -1,0 +1,39 @@
+# Release Notes — Nothing Desktop OS
+
+Catatan perubahan resmi setiap rilis **Nothing Desktop OS** (Windows 10 & 11 64-bit, native Rust + Direct3D 11 + Direct2D + DirectComposition).  
+Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di folder `dist/`.
+
+---
+
+## v1.1.0 — 28 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.1.0.exe`
+
+### Fitur Baru
+- **20 Opsi Widget Desktop Baru (Total 25 Widget Interaktif):**
+  - *Sistem & Performa PC:* **CPU Load Dial** (live Win32 `GetSystemTimes` + grafik 16-core LED), **GPU Temp & Load** (DXGI adapter & VRAM), **Storage Drives** (auto-detect drive C/D/E/F bebas/total), **Network Speed** (live down/up MB/s + histogram), **Battery & Power** (Binary Flip putih + status AC/charging).
+  - *Waktu, Fokus & Kalender:* **Analog Clock**, **World Clock** (Jakarta, Tokyo, London, New York), **Pomodoro Focus** (1-klik Mulai/Jeda + preset 25m/50m/5m), **Stopwatch** (Start/Jeda/Lap/Reset), **Mini Calendar** (tanggal harian, minggu berjalan, hingga grid bulan penuh).
+  - *Produktivitas & Catatan Cepat:* **Checklist To-Do** (Binary Flip 1-klik centang & tersimpan otomatis), **Countdown Event** (`H-14` dengan tombol `-1/+1`), **Clipboard Vault** (riwayat 3 teks terakhir + 1-klik salin ulang), **Mini Calculator** (keypad interaktif langsung di desktop), **Daily Quote** (kutipan editorial *Newsreader*, 1-klik ganti).
+  - *Kontrol, Media & Gaya Hidup:* **Volume Dial** (scroll roda mouse / klik untuk atur volume master Windows), **Quick Launch 4** (4 pintasan app 1-klik), **Gaming Ping** (cek latency & packet loss real-time), **Photo Frame** (galeri interaktif), **Quick Actions** (Lock PC, Screenshot, Layar Mati, Mute 1-klik).
+- **Semua 25 Widget Resizable Adaptif:**
+  - Mendukung 1-klik tombol **`[⤢]`** (`1×1` → `2×1` → `2×2`) maupun tarik bebas sudut kanan-bawah (**`136px – 440px`**), otomatis menyesuaikan isi layout tanpa teks terpotong, snap grid `16px`, dan tersimpan otomatis di `widgets.json`.
+- **Widget Picker 25 Opsi dengan Filter Kategori & Scroll:**
+  - Tab filter **`SEMUA` · `SISTEM` · `WAKTU` · `KERJA` · `KONTROL`** + scroll roda mouse + scrollbar merah.
+- **Jendela Settings & Aplikasi Bawaan Bisa Digeser:**
+  - **Customize Studio (Settings)**, **Nothing Calculator (N-Calc)**, dan **Nothing Notes** sekarang bisa di-drag lewat title bar atas layaknya jendela Windows biasa (dilengkapi indikator grip tipis di tengah atas dan batas aman layar).
+
+### Perbaikan
+- **Widget Tidak Lagi Hilang Saat Tertimpa Sebagian:**
+  - Menggunakan **Direct2D geometric masking** (`ID2D1GeometryGroup` + `PushLayer`) sehingga hanya bagian widget yang benar-benar tertutup jendela aktif yang terpotong — area widget yang tidak tertutup tetap tampil jelas dan bisa diklik, sedangkan area tertutup tetap tembus klik ke jendela aktif.
+- **Spotlight Lebih Bersih:**
+  - Path lokasi file mentah di sebelah kanan baris hasil pencarian Spotlight dihapus agar tampilan fokus pada ikon + nama aplikasi.
+
+---
+
+## v1.0.0 — 28 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.0.0.exe`
+
+### Rilis Perdana Installer Mandiri
+- **Core Shell Ringan (<25 MB RAM idle):** Menu Bar 3-pil, Dynamic Notch (Musik GSMTC + equalizer animasi, Audio Output Switcher, Timer, Tangkap Layar, 3 tombol Power compact), Dark Glass Dock (toggle minimize & raise Z-order, hover preview jendela), Start Menu, Alt+Tab dengan preview jendela asli, Spotlight (`Alt+Space` & langsung ketik dari tombol `Win`), Volume OSD, Lockscreen, Hidden Apps & Background Tray Popover, Notifikasi Gaming WhatsApp + balas cepat `Alt+R`.
+- **102 Ikon SVG Asli** untuk semua aplikasi PC & bawaan Windows + variasi gaya fill/monokrom.
+- **4 Font Nothing OS Bundled Offline:** `NDOT 47`, `Geist`, `Geist Mono`, dan `Newsreader` terpasang otomatis per-user tanpa butuh hak admin.
+- **Multi-Resolusi & Auto-Start:** Adaptasi otomatis saat resolusi/rasio layar berubah dan aktif otomatis saat menyalakan Windows.

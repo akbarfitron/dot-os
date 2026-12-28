@@ -117,6 +117,9 @@ pub struct CustomizeStudio {
     pub dock_opacity: f32,
     pub status_line: String,
     pub dragging_opacity: bool,
+    pub dragging_window: bool,
+    window_pos: Option<(f32, f32)>,
+    drag_offset: (f32, f32),
     pub hovered_zone: Option<u8>,
     pub widgets_enabled: bool,
     pub specs: PcSpecs,
@@ -138,6 +141,9 @@ impl CustomizeStudio {
             dock_opacity: cfg.dock_opacity,
             status_line: "Siap — perubahan langsung aktif & tersimpan otomatis.".to_string(),
             dragging_opacity: false,
+            dragging_window: false,
+            window_pos: None,
+            drag_offset: (0.0, 0.0),
             hovered_zone: None,
             widgets_enabled: true,
             specs: query_pc_specs(screen_w, screen_h),
@@ -155,6 +161,7 @@ impl CustomizeStudio {
             self.last_ram_poll = Instant::now();
         } else {
             self.dragging_opacity = false;
+            self.dragging_window = false;
             self.hovered_zone = None;
         }
         self.anim.set_target(if self.open { 1.0 } else { 0.0 });
@@ -170,6 +177,7 @@ impl CustomizeStudio {
     pub fn close(&mut self) {
         self.open = false;
         self.dragging_opacity = false;
+        self.dragging_window = false;
         self.hovered_zone = None;
         self.anim.set_target(0.0);
     }
@@ -191,6 +199,11 @@ impl CustomizeStudio {
 
     pub fn on_mouse_up(&mut self) {
         self.dragging_opacity = false;
+        self.dragging_window = false;
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragging_window || self.dragging_opacity
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -200,14 +213,32 @@ impl CustomizeStudio {
     pub fn set_screen_size(&mut self, screen_w: u32, screen_h: u32) {
         self.screen_w = screen_w;
         self.screen_h = screen_h;
+        if let Some((x, y)) = self.window_pos {
+            self.window_pos = Some(self.clamp_pos(x, y));
+        }
+    }
+
+    fn panel_size(&self) -> (f32, f32) {
+        let w = 796.0_f32.min((self.screen_w as f32 - 40.0).max(580.0));
+        let h = 590.0_f32.min((self.screen_h as f32 - 96.0).max(520.0));
+        (w, h)
+    }
+
+    fn clamp_pos(&self, x: f32, y: f32) -> (f32, f32) {
+        let (w, h) = self.panel_size();
+        let max_x = (self.screen_w as f32 - w - 12.0).max(12.0);
+        let max_y = (self.screen_h as f32 - h - 12.0).max(48.0);
+        (x.clamp(12.0, max_x), y.clamp(48.0, max_y))
     }
 
     pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
-        let w = 796.0_f32.min((self.screen_w as f32 - 40.0).max(580.0));
-        let h = 590.0_f32.min((self.screen_h as f32 - 96.0).max(520.0));
-        let x = ((self.screen_w as f32) - w) * 0.5;
-        let y = ((self.screen_h as f32) - h) * 0.45;
-        (x, y.max(54.0), w, h)
+        let (w, h) = self.panel_size();
+        let (x, y) = self.window_pos.map(|(px, py)| self.clamp_pos(px, py)).unwrap_or_else(|| {
+            let cx = ((self.screen_w as f32) - w) * 0.5;
+            let cy = (((self.screen_h as f32) - h) * 0.45).max(54.0);
+            (cx, cy)
+        });
+        (x, y, w, h)
     }
 
     fn apply_opacity_x(&mut self, x: f32) -> CustomizeAction {
@@ -277,6 +308,14 @@ impl CustomizeStudio {
     pub fn on_mouse_move(&mut self, x: f32, y: f32) -> (bool, CustomizeAction) {
         let mut dirty = false;
         let mut act = CustomizeAction::None;
+        if self.dragging_window && self.open {
+            let next_pos = self.clamp_pos(x - self.drag_offset.0, y - self.drag_offset.1);
+            if self.window_pos != Some(next_pos) {
+                self.window_pos = Some(next_pos);
+                dirty = true;
+            }
+            return (dirty, CustomizeAction::None);
+        }
         if self.dragging_opacity && self.open && self.active_section != 0 {
             act = self.apply_opacity_x(x);
             dirty = true;
@@ -300,6 +339,12 @@ impl CustomizeStudio {
         // Close button top-right
         if x >= px + pw - 48.0 && y <= py + 44.0 {
             self.close();
+            return CustomizeAction::None;
+        }
+        // Title bar drag handle (like a standard Windows window)
+        if y <= py + 48.0 {
+            self.dragging_window = true;
+            self.drag_offset = (x - px, y - py);
             return CustomizeAction::None;
         }
         // Interactive Sidebar section selector + Desktop Widget quick controls
@@ -495,6 +540,19 @@ impl CustomizeStudio {
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
             }
+            // Subtle top-center window drag grip
+            let grip = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: px + pw * 0.5 - 22.0,
+                    top: py + 8.0,
+                    right: px + pw * 0.5 + 22.0,
+                    bottom: py + 12.0,
+                },
+                radiusX: 2.0,
+                radiusY: 2.0,
+            };
+            dc.FillRoundedRectangle(&grip, if self.dragging_window { &red } else { &dim });
+
             // Circular Close button
             let close_cx = px + pw - 24.0;
             let close_cy = py + 24.0;
@@ -1641,5 +1699,17 @@ mod tests {
             CustomizeAction::ToggleDesktopWidgets
         );
         assert!(!studio.widgets_enabled);
+
+        // Title bar drag moves Settings window smoothly and clamps on screen.
+        let (x0, y0, _, _) = studio.panel_rect();
+        let _ = studio.hit_test_click(x0 + 140.0, y0 + 20.0);
+        assert!(studio.dragging_window);
+        let (d, _) = studio.on_mouse_move(x0 + 260.0, y0 + 90.0);
+        assert!(d);
+        let (x1, y1, _, _) = studio.panel_rect();
+        assert!((x1 - (x0 + 120.0)).abs() < 1.0);
+        assert!((y1 - (y0 + 70.0)).abs() < 1.0);
+        studio.on_mouse_up();
+        assert!(!studio.dragging_window);
     }
 }
