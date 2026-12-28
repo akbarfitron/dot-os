@@ -12,7 +12,9 @@ use windows::Win32::Foundation::{
     BOOL, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND,
     LPARAM, POINT, RECT,
 };
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -34,7 +36,10 @@ use nothing_os::apps::{NothingCalculator, NothingNotes};
 use nothing_os::config::{
     default_config_path, load_config_from, save_config_atomic, AppConfig,
 };
-use nothing_os::gpu::{is_fullscreen_game_active, GpuContext, OverlaySurface, SvgIconCache};
+use nothing_os::gpu::{
+    is_fullscreen_game_active, point_hits_desktop_or_hwnd, GpuContext, OverlaySurface,
+    SvgIconCache,
+};
 use nothing_os::input::{HotkeyEvent, KeyboardHookHandle};
 use nothing_os::optimizer::{
     apply_tweak, default_backup_path, restore_all_defaults, ShellGuard, TweakId,
@@ -466,7 +471,14 @@ unsafe extern "system" fn enum_desktop_occluders_cb(hwnd: HWND, lparam: LPARAM) 
     };
 
     let mut rect = RECT::default();
-    if GetWindowRect(hwnd, &mut rect).is_err() {
+    let got_dwm = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS,
+        (&mut rect as *mut RECT).cast(),
+        std::mem::size_of::<RECT>() as u32,
+    )
+    .is_ok();
+    if !got_dwm && GetWindowRect(hwnd, &mut rect).is_err() {
         return BOOL(1);
     }
     let w = rect.right - rect.left;
@@ -832,6 +844,17 @@ fn main() {
         }
     };
 
+    let mut widget_surface = OverlaySurface::new_desktop_layer(
+        &gpu,
+        "NothingDesktopOS_WidgetLayer_v1",
+        0,
+        0,
+        screen_w,
+        screen_h,
+        true,
+    )
+    .ok();
+
     let mut shell_guard = ShellGuard::new();
     shell_guard.engage_desktop_shell(52, surface.hwnd());
 
@@ -847,7 +870,9 @@ fn main() {
     let mut tray_apps = BackgroundTrayPopover::new(screen_w);
     let mut volume_osd = VolumeOsd::new(screen_w, screen_h);
     let mut widgets = DesktopWidgets::new(screen_w, screen_h);
-    let _ = widgets.set_occluders(&collect_desktop_occluder_rects(screen_w, screen_h));
+    if widget_surface.is_none() {
+        let _ = widgets.set_occluders(&collect_desktop_occluder_rects(screen_w, screen_h));
+    }
     customize.widgets_enabled = widgets.enabled;
     let thumbs = WindowThumbnailCache::new();
     let mut alt_tab = AltTabSwitcher::new(screen_w, screen_h);
@@ -901,7 +926,9 @@ fn main() {
             }
             fullscreen_game = is_fullscreen_game_active();
             last_fs_check = tick_now;
-            if !fullscreen_game
+            if let Some(ws) = widget_surface.as_ref() {
+                ws.ensure_desktop_zorder();
+            } else if !fullscreen_game
                 && widgets.set_occluders(&collect_desktop_occluder_rects(screen_w, screen_h))
             {
                 dirty = true;
@@ -909,13 +936,18 @@ fn main() {
         } else if tick_now.duration_since(last_fs_check) >= Duration::from_millis(250) {
             fullscreen_game = is_fullscreen_game_active();
             last_fs_check = tick_now;
-            let cur_rect = window_rect_tuple(fg_now);
-            if cur_rect != last_fg_rect {
-                last_fg_rect = cur_rect;
-                if !fullscreen_game
-                    && widgets.set_occluders(&collect_desktop_occluder_rects(screen_w, screen_h))
-                {
-                    dirty = true;
+            if let Some(ws) = widget_surface.as_ref() {
+                ws.ensure_desktop_zorder();
+            } else {
+                let cur_rect = window_rect_tuple(fg_now);
+                if cur_rect != last_fg_rect {
+                    last_fg_rect = cur_rect;
+                    if !fullscreen_game
+                        && widgets
+                            .set_occluders(&collect_desktop_occluder_rects(screen_w, screen_h))
+                    {
+                        dirty = true;
+                    }
                 }
             }
         }
@@ -1012,10 +1044,20 @@ fn main() {
                         || (hidden_apps.open && point_in_rect(x, y, hidden_apps.panel_rect()))
                         || (tray_apps.open && point_in_rect(x, y, tray_apps.panel_rect()))
                         || (notifications.drawer_open && point_in_rect(x, y, notifications.drawer_rect(screen_w)));
-                    if widgets.picker_open || widgets.is_dragging() || !covered_by_panel {
+                    let hit_desktop = widget_surface
+                        .as_ref()
+                        .map(|ws| point_hits_desktop_or_hwnd(x as i32, y as i32, ws.hwnd()))
+                        .unwrap_or(true);
+                    if widgets.picker_open
+                        || widgets.edit_mode
+                        || widgets.is_dragging()
+                        || (!covered_by_panel && hit_desktop)
+                    {
                         if widgets.on_mouse_move(x, y) {
                             dirty = true;
                         }
+                    } else if widgets.clear_hover() {
+                        dirty = true;
                     }
                 }
             }
@@ -2092,6 +2134,9 @@ fn main() {
                 screen_w = cur_w;
                 screen_h = cur_h;
                 surface.set_rect(0, 0, screen_w, screen_h);
+                if let Some(ws) = widget_surface.as_mut() {
+                    ws.set_rect(0, 0, screen_w, screen_h);
+                }
                 menubar.set_screen_size(screen_w);
                 dock.set_screen_size(screen_w, screen_h);
                 control_center.set_screen_size(screen_w);
@@ -2132,7 +2177,9 @@ fn main() {
             if hidden_apps.prune_closed_windows() {
                 dirty = true;
             }
-            if widgets.set_occluders(&collect_desktop_occluder_rects(screen_w, screen_h)) {
+            if widget_surface.is_none()
+                && widgets.set_occluders(&collect_desktop_occluder_rects(screen_w, screen_h))
+            {
                 dirty = true;
             }
         }
@@ -2299,16 +2346,27 @@ fn main() {
                         || (hidden_apps.open && point_in_rect(cx, cy, hidden_apps.panel_rect()))
                         || (tray_apps.open && point_in_rect(cx, cy, tray_apps.panel_rect()))
                         || (notifications.drawer_open && point_in_rect(cx, cy, notifications.drawer_rect(screen_w)));
-                    if widgets.picker_open || widgets.is_dragging() || !covered_by_panel {
+                    let hit_desktop = widget_surface
+                        .as_ref()
+                        .map(|ws| point_hits_desktop_or_hwnd(cx as i32, cy as i32, ws.hwnd()))
+                        .unwrap_or(true);
+                    if widgets.picker_open
+                        || widgets.edit_mode
+                        || widgets.is_dragging()
+                        || (!covered_by_panel && hit_desktop)
+                    {
                         if widgets.on_mouse_move(cx, cy) {
                             dirty = true;
                         }
+                    } else if widgets.clear_hover() {
+                        dirty = true;
                     }
                 }
             }
         }
 
-        let (over_menubar, over_drawer, cursor_over_ui) = cursor
+        let widgets_on_top = widgets.edit_mode || widgets.picker_open || widgets.is_dragging();
+        let (over_menubar, over_drawer, cursor_over_ui, over_desktop_widgets) = cursor
             .map(|(cx, cy)| {
                 let over_menubar = !fullscreen_game
                     && menubar.is_visible()
@@ -2348,16 +2406,30 @@ fn main() {
                     || over_tray
                     || over_drawer
                     || over_native_or_modal;
-                let over_widgets = !fullscreen_game
-                    && (widgets.picker_open || widgets.is_dragging() || !over_any_panel)
+                let hit_desktop = widget_surface
+                    .as_ref()
+                    .map(|ws| point_hits_desktop_or_hwnd(cx as i32, cy as i32, ws.hwnd()))
+                    .unwrap_or(true);
+                let over_top_widgets = !fullscreen_game
+                    && (widgets_on_top || (widget_surface.is_none() && !over_any_panel))
+                    && widgets.point_over_widgets(cx, cy);
+                let over_desk_widgets = !fullscreen_game
+                    && !widgets_on_top
+                    && !over_any_panel
+                    && hit_desktop
                     && widgets.point_over_widgets(cx, cy);
                 (
                     over_menubar,
                     over_drawer,
-                    over_any_panel || over_widgets,
+                    over_any_panel || over_top_widgets,
+                    over_desk_widgets,
                 )
             })
-            .unwrap_or((false, false, false));
+            .unwrap_or((false, false, false, false));
+
+        if let Some(ws) = widget_surface.as_mut() {
+            ws.set_click_through(!over_desktop_widgets);
+        }
 
         // Notification drawer stays click-through outside drawer_rect; auto-dismiss on outside desktop click.
         if lbutton_down && !prev_lbutton_down && notifications.drawer_open && !over_drawer && !over_menubar {
@@ -2482,9 +2554,21 @@ fn main() {
                 game_mode: control_center.game_mode || fullscreen_game,
             };
 
+            if let Some(ws) = widget_surface.as_ref() {
+                if let Ok(wdc) = ws.begin_draw() {
+                    if !fullscreen_game && !widgets_on_top {
+                        widgets.render_widgets_only(wdc, &gpu.fonts, &svgs, &time_hm, &date_line);
+                    }
+                    let _ = ws.end_draw();
+                }
+            }
+
             if let Ok(dc) = surface.begin_draw() {
                 if !fullscreen_game {
-                    widgets.render(dc, &gpu.fonts, &svgs, &time_hm, &date_line);
+                    if widget_surface.is_none() || widgets_on_top {
+                        widgets.render_widgets_only(dc, &gpu.fonts, &svgs, &time_hm, &date_line);
+                    }
+                    widgets.render_overlays_only(dc, &gpu.fonts, &svgs);
                     menubar.render(dc, &gpu.fonts, &svgs, &bar_state);
                     notifications.render_drawer(dc, &gpu.fonts, &svgs, screen_w);
                     notch.render(dc, &gpu.fonts, &svgs);

@@ -5,6 +5,17 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.1.1 — 28 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.1.1.exe`
+
+### Perbaikan Utama
+- **Layer Desktop Native untuk Widget (`OverlaySurface::new_desktop_layer`):**
+  - Widget desktop kini dirender pada surface DirectComposition terpisah yang menempel langsung di Z-order desktop Windows (di atas wallpaper & ikon desktop, di bawah semua jendela aplikasi).
+  - Memperbaiki glitch visual saat jendela aktif (File Explorer, Chrome, dll.) digeser menimpa widget: **tidak ada lagi potongan patah/delay 250ms, tidak ada celah 7px shadow border, dan tidak lagi menembus title bar**. Windows DWM secara native merender sudut melengkung & bayangan jendela aktif tepat di atas widget di 60–240Hz.
+  - Tetap mendukung **`Win+D`** (Show Desktop), interaksi klik/scroll pada area widget yang tidak tertutup, serta otomatis naik ke lapisan atas saat masuk **Mode Edit / Drag / Widget Picker**.
+
+---
+
 ## v1.1.0 — 28 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.1.0.exe`
 

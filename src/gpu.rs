@@ -6,8 +6,8 @@ use std::path::Path;
 use windows::core::{w, HSTRING, Interface, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, GetLastError, GlobalFree, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
-    WPARAM,
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, GlobalFree, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
+    RECT, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
@@ -53,12 +53,15 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsZoomed, LoadCursorW,
-    RegisterClassExW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-    HWND_TOPMOST, IDC_ARROW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_SHOWNOACTIVATE, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, FindWindowW, GetAncestor,
+    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsZoomed, LoadCursorW, RegisterClassExW, SetCursor,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE,
+    GW_HWNDPREV, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WINDOWPOS,
+    WM_MOUSEACTIVATE, WM_SETCURSOR, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const FONT_NDOT: &str = "NDOT 47 (inspired by NOTHING)";
@@ -548,8 +551,100 @@ unsafe extern "system" fn overlay_wndproc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
+unsafe extern "system" fn desktop_overlay_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_SETCURSOR {
+        if let Ok(arrow) = LoadCursorW(None, IDC_ARROW) {
+            SetCursor(arrow);
+            return LRESULT(1);
+        }
+    }
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    if msg == WM_WINDOWPOSCHANGING && lparam.0 != 0 {
+        let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+        wp.flags |= SWP_NOACTIVATE;
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+/// Finds the top-level desktop host (`Progman` or `WorkerW`) that contains `SHELLDLL_DefView`.
+/// Owning a `WS_POPUP` surface by this HWND guarantees DWM renders it strictly ABOVE wallpaper &
+/// desktop icons and strictly BELOW normal application windows (including native `Win+D` support).
+pub fn find_desktop_defview_host() -> Option<HWND> {
+    unsafe {
+        if let Ok(progman) = FindWindowW(w!("Progman"), None) {
+            if !progman.0.is_null() {
+                if FindWindowExW(progman, None, w!("SHELLDLL_DefView"), None)
+                    .map(|h| !h.0.is_null())
+                    .unwrap_or(false)
+                {
+                    return Some(progman);
+                }
+            }
+        }
+        let mut worker = HWND::default();
+        for _ in 0..64 {
+            let Ok(next) = FindWindowExW(None, worker, w!("WorkerW"), None) else {
+                break;
+            };
+            if next.0.is_null() {
+                break;
+            }
+            if FindWindowExW(next, None, w!("SHELLDLL_DefView"), None)
+                .map(|h| !h.0.is_null())
+                .unwrap_or(false)
+            {
+                return Some(next);
+            }
+            worker = next;
+        }
+        FindWindowW(w!("Progman"), None)
+            .ok()
+            .filter(|h| !h.0.is_null())
+    }
+}
+
+/// Returns `true` when screen coordinate `(x, y)` hits either our desktop widget surface or
+/// the native Windows desktop surface (`SysListView32` / `SHELLDLL_DefView` / `WorkerW` / `Progman`),
+/// and `false` when an application window (File Explorer, Chrome, etc.) covers `(x, y)`.
+pub fn point_hits_desktop_or_hwnd(x: i32, y: i32, widget_hwnd: HWND) -> bool {
+    unsafe {
+        let hit = WindowFromPoint(POINT { x, y });
+        if hit.0.is_null() {
+            return false;
+        }
+        if hit == widget_hwnd {
+            return true;
+        }
+        let is_desktop_cls = |h: HWND| -> bool {
+            let mut buf = [0u16; 64];
+            let len = GetClassNameW(h, &mut buf);
+            if len <= 0 {
+                return false;
+            }
+            let cls = String::from_utf16_lossy(&buf[..len as usize]);
+            matches!(
+                cls.as_str(),
+                "SysListView32" | "SHELLDLL_DefView" | "WorkerW" | "Progman" | "FolderView"
+            )
+        };
+        if is_desktop_cls(hit) {
+            return true;
+        }
+        let root = GetAncestor(hit, GA_ROOT);
+        !root.0.is_null() && (root == widget_hwnd || is_desktop_cls(root))
+    }
+}
+
 pub struct OverlaySurface {
     hwnd: HWND,
+    desktop_owner: Option<HWND>,
     width: u32,
     height: u32,
     click_through: bool,
@@ -570,6 +665,43 @@ impl OverlaySurface {
         h: u32,
         click_through: bool,
     ) -> windows::core::Result<Self> {
+        Self::create_internal(gpu, class_name, x, y, w, h, click_through, None)
+    }
+
+    /// Creates a DirectComposition overlay surface pinned natively at desktop Z-order (owned by
+    /// `Progman`/`WorkerW` hosting `SHELLDLL_DefView`), so Windows DWM composites moving app
+    /// windows on top of widgets at full refresh rate with true rounded corners and drop shadows.
+    pub fn new_desktop_layer(
+        gpu: &GpuContext,
+        class_name: &str,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        click_through: bool,
+    ) -> windows::core::Result<Self> {
+        let owner = find_desktop_defview_host().ok_or_else(|| {
+            windows::core::Error::new(
+                windows::core::HRESULT(0x80004005u32 as i32),
+                "desktop Progman/WorkerW host not found",
+            )
+        })?;
+        let surf = Self::create_internal(gpu, class_name, x, y, w, h, click_through, Some(owner))?;
+        surf.ensure_desktop_zorder();
+        Ok(surf)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_internal(
+        gpu: &GpuContext,
+        class_name: &str,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        click_through: bool,
+        desktop_owner: Option<HWND>,
+    ) -> windows::core::Result<Self> {
         let w = w.max(1);
         let h = h.max(1);
         let class_h = HSTRING::from(class_name);
@@ -577,7 +709,11 @@ impl OverlaySurface {
 
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(overlay_wndproc),
+            lpfnWndProc: Some(if desktop_owner.is_some() {
+                desktop_overlay_wndproc
+            } else {
+                overlay_wndproc
+            }),
             hInstance: hinstance,
             hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
             lpszClassName: PCWSTR(class_h.as_ptr()),
@@ -593,8 +729,10 @@ impl OverlaySurface {
         let mut ex_style = WS_EX_LAYERED
             | WS_EX_NOREDIRECTIONBITMAP
             | WS_EX_TOOLWINDOW
-            | WS_EX_TOPMOST
             | WS_EX_NOACTIVATE;
+        if desktop_owner.is_none() {
+            ex_style |= WS_EX_TOPMOST;
+        }
         if click_through {
             ex_style |= WS_EX_TRANSPARENT;
         }
@@ -611,7 +749,7 @@ impl OverlaySurface {
                 y,
                 w as i32,
                 h as i32,
-                None,
+                desktop_owner.unwrap_or_default(),
                 None,
                 hinstance,
                 None,
@@ -655,6 +793,7 @@ impl OverlaySurface {
 
         Ok(Self {
             hwnd,
+            desktop_owner,
             width: w,
             height: h,
             click_through,
@@ -669,10 +808,41 @@ impl OverlaySurface {
     /// Re-asserts `HWND_TOPMOST` without activating or stealing focus (keeps Gaming WA toasts
     /// above Borderless / Windowed Fullscreen games like Valorant).
     pub fn ensure_topmost(&self) {
+        if self.desktop_owner.is_some() {
+            return;
+        }
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
                 HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    /// Keeps a desktop-layer surface seated immediately above `Progman`/`WorkerW` and strictly
+    /// below all normal application windows (0-cost no-op when already in place).
+    pub fn ensure_desktop_zorder(&self) {
+        let Some(owner) = self.desktop_owner else {
+            return;
+        };
+        unsafe {
+            let prev = GetWindow(owner, GW_HWNDPREV).unwrap_or_default();
+            if prev == self.hwnd {
+                return;
+            }
+            let insert_after = if prev.0.is_null() {
+                HWND_NOTOPMOST
+            } else {
+                prev
+            };
+            let _ = SetWindowPos(
+                self.hwnd,
+                insert_after,
                 0,
                 0,
                 0,
@@ -701,7 +871,11 @@ impl OverlaySurface {
                 SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
                 let _ = SetWindowPos(
                     self.hwnd,
-                    HWND_TOPMOST,
+                    if self.desktop_owner.is_some() {
+                        HWND_NOTOPMOST
+                    } else {
+                        HWND_TOPMOST
+                    },
                     0,
                     0,
                     0,
@@ -716,14 +890,23 @@ impl OverlaySurface {
         let w = w.max(1);
         let h = h.max(1);
         unsafe {
+            let flags = if self.desktop_owner.is_some() {
+                SWP_NOZORDER | SWP_NOACTIVATE
+            } else {
+                SWP_NOACTIVATE
+            };
             let _ = SetWindowPos(
                 self.hwnd,
-                HWND_TOPMOST,
+                if self.desktop_owner.is_some() {
+                    HWND_NOTOPMOST
+                } else {
+                    HWND_TOPMOST
+                },
                 x,
                 y,
                 w as i32,
                 h as i32,
-                SWP_NOACTIVATE,
+                flags,
             );
             if w != self.width || h != self.height {
                 self.d2d_dc.SetTarget(None);
@@ -739,6 +922,9 @@ impl OverlaySurface {
                     }
                 }
             }
+        }
+        if self.desktop_owner.is_some() {
+            self.ensure_desktop_zorder();
         }
     }
 

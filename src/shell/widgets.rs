@@ -1648,8 +1648,18 @@ impl DesktopWidgets {
         }
     }
 
-    /// Renders all enabled desktop widgets (with exact D2D geometric masking when partially
-    /// overlapped by an active window), edit-mode HUD, and the floating `TAMBAH WIDGET` picker.
+    /// Clears any active hover chrome on desktop widgets (returns `true` if hover state changed).
+    pub fn clear_hover(&mut self) -> bool {
+        if self.hover != HoverControl::None {
+            self.hover = HoverControl::None;
+            self.dirty_flag = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Renders all enabled desktop widgets, edit-mode HUD, and the floating `TAMBAH WIDGET` picker.
     pub fn render(
         &self,
         dc: &ID2D1DeviceContext5,
@@ -1658,26 +1668,50 @@ impl DesktopWidgets {
         time_hm: &str,
         date_line: &str,
     ) {
-        if self.enabled {
-            for w in &self.widgets {
-                let subrects = self.visible_subrects(w);
-                if subrects.is_empty() {
-                    continue;
-                }
-                let fully_unoccluded = subrects.len() == 1
-                    && (subrects[0].0 - w.x).abs() < 0.5
-                    && (subrects[0].1 - w.y).abs() < 0.5
-                    && (subrects[0].2 - w.w).abs() < 0.5
-                    && (subrects[0].3 - w.h).abs() < 0.5;
-                if fully_unoccluded {
-                    self.render_widget(dc, fonts, svgs, w, time_hm, date_line);
-                } else {
-                    self.render_widget_masked(dc, fonts, svgs, w, &subrects, time_hm, date_line);
-                }
+        self.render_widgets_only(dc, fonts, svgs, time_hm, date_line);
+        self.render_overlays_only(dc, fonts, svgs);
+    }
+
+    /// Renders only the desktop widget cards (intended for the native desktop-layer `widget_surface`
+    /// in normal mode, or the topmost `surface` while editing/dragging).
+    pub fn render_widgets_only(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        fonts: &FontPalette,
+        svgs: &SvgIconCache,
+        time_hm: &str,
+        date_line: &str,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        for w in &self.widgets {
+            let subrects = self.visible_subrects(w);
+            if subrects.is_empty() {
+                continue;
             }
-            if self.edit_anim.value > 0.02 {
-                self.render_edit_bar(dc, fonts, self.edit_anim.value.clamp(0.0, 1.0));
+            let fully_unoccluded = subrects.len() == 1
+                && (subrects[0].0 - w.x).abs() < 0.5
+                && (subrects[0].1 - w.y).abs() < 0.5
+                && (subrects[0].2 - w.w).abs() < 0.5
+                && (subrects[0].3 - w.h).abs() < 0.5;
+            if fully_unoccluded {
+                self.render_widget(dc, fonts, svgs, w, time_hm, date_line);
+            } else {
+                self.render_widget_masked(dc, fonts, svgs, w, &subrects, time_hm, date_line);
             }
+        }
+    }
+
+    /// Renders only the floating Edit Bar and `TAMBAH WIDGET` Picker modal (always on topmost surface).
+    pub fn render_overlays_only(
+        &self,
+        dc: &ID2D1DeviceContext5,
+        fonts: &FontPalette,
+        svgs: &SvgIconCache,
+    ) {
+        if self.enabled && self.edit_anim.value > 0.02 {
+            self.render_edit_bar(dc, fonts, self.edit_anim.value.clamp(0.0, 1.0));
         }
         if self.picker_anim.value > 0.02 {
             self.render_picker(dc, fonts, svgs, self.picker_anim.value.clamp(0.0, 1.0));
