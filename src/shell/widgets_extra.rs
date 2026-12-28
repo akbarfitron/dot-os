@@ -732,7 +732,7 @@ impl ExtraWidgetState {
             0 => unsafe {
                 let _ = LockWorkStation();
             },
-            1 => launch_quick_target("SnippingTool.exe"),
+            1 => launch_quick_target("ms-screensketch:"),
             2 => unsafe {
                 let _ = PostMessageW(
                     HWND_BROADCAST,
@@ -2051,8 +2051,8 @@ fn launch_quick_target(target: &str) {
     let res = unsafe {
         ShellExecuteW(HWND::default(), &verb, &file, None, None, SW_SHOWNORMAL)
     };
-    if (res.0 as usize) <= 32 && target.eq_ignore_ascii_case("SnippingTool.exe") {
-        let fb = HSTRING::from("ms-screensketch:");
+    if (res.0 as usize) <= 32 && target.eq_ignore_ascii_case("ms-screensketch:") {
+        let fb = HSTRING::from("SnippingTool.exe");
         unsafe {
             let _ = ShellExecuteW(HWND::default(), &verb, &fb, None, None, SW_SHOWNORMAL);
         }

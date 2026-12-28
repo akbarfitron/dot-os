@@ -5,6 +5,15 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.1.5 — 28 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.1.5.exe`
+
+### Perbaikan
+- **Jalur Peluncuran Resmi Snipping Tool (`ms-screensketch:`):**
+  - Mengubah peluncuran Snipping Tool di **Spotlight**, **Start Menu**, **Notch (Tab Tangkap Layar)**, dan **Widget Quick Actions** dari alias `SnippingTool.exe` ke protokol UWP resmi Windows 11 **`ms-screensketch:`** (dengan fallback ke `SnippingTool.exe`), untuk menghindari hang saat transisi capture → editor.
+
+---
+
 ## v1.1.4 — 28 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.1.4.exe`
 

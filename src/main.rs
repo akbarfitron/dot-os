@@ -252,9 +252,9 @@ fn launch_target(target: &str) -> bool {
     if (res.0 as usize) > 32 {
         return true;
     }
-    // Safe fallback for Snipping Tool (full editor window) & browser targets.
-    if trimmed.eq_ignore_ascii_case("SnippingTool.exe") {
-        let fb = HSTRING::from("ms-screensketch:");
+    // Safe fallback for Snipping Tool (official UWP protocol -> exe alias) & browser targets.
+    if trimmed.eq_ignore_ascii_case("ms-screensketch:") {
+        let fb = HSTRING::from("SnippingTool.exe");
         let res2 = unsafe {
             ShellExecuteW(
                 HWND::default(),
@@ -1396,7 +1396,7 @@ fn main() {
                         }
                         NotchAction::TakeScreenshot => {
                             notch.close();
-                            let _ = launch_target("SnippingTool.exe");
+                            let _ = launch_target("ms-screensketch:");
                         }
                         NotchAction::StartScreenRecord => {
                             notch.close();
