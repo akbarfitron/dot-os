@@ -84,9 +84,19 @@
 
 ## Quick Install
 
+### Terminal (PowerShell — Recommended)
+
+```powershell
+irm https://raw.githubusercontent.com/akbarfitron/dot-os/main/install.ps1 | iex
+```
+
+Automatically downloads the latest release from GitHub, installs per user (no Administrator privileges required), and launches `DOTS.OS`.
+
+### Manual Installer
+
 1. Go to the [**Releases**](https://github.com/akbarfitron/dot-os/releases/latest) page.
 2. Download **`NothingDesktopOS-Setup-v1.1.5.exe`**.
-3. Run the installer — no Administrator privileges required; bundled fonts and icons install automatically per user.
+3. Run the installer — bundled fonts and icons install automatically per user.
 4. Starting from `v1.1.2`, future updates are detected automatically inside the app.
 
 ---
