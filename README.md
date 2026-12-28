@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/akbarfitron/dot-os/releases/latest"><strong>⬇ Download Latest Installer (v1.1.5)</strong></a>
+  <a href="https://github.com/akbarfitron/dot-os/releases/latest"><strong>⬇ Download Latest Installer (v1.1.7)</strong></a>
   &nbsp;·&nbsp;
   <a href="RELEASE_NOTES.md">Release Notes</a>
   &nbsp;·&nbsp;
@@ -82,7 +82,7 @@ Unlike Electron or WebView2 desktop shells that spin up a hidden Chromium browse
 
 - **`<25 MB` idle RAM target** — live process telemetry available in **Settings → Profile & RAM**.
 - **Zero DLL injection** — safe for anti-cheat games, with a dedicated low-latency keyboard hook thread.
-- **`1.36 MB` standalone installer** — includes all 102 SVG icons and 4 bundled Nothing OS fonts offline.
+- **`1.37 MB` standalone installer** — includes all 102 SVG icons and 4 bundled Nothing OS fonts offline.
 
 ---
 
@@ -124,7 +124,7 @@ Automatically downloads the latest release from GitHub, installs per user (no Ad
 ### Manual Installer
 
 1. Go to the [**Releases**](https://github.com/akbarfitron/dot-os/releases/latest) page.
-2. Download **`NothingDesktopOS-Setup-v1.1.5.exe`**.
+2. Download **`NothingDesktopOS-Setup-v1.1.7.exe`**.
 3. Run the installer — bundled fonts and icons install automatically per user.
 4. Starting from `v1.1.2`, future updates are detected automatically inside the app.
 
