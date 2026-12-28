@@ -57,6 +57,35 @@
 
 ---
 
+## Resizable Desktop Widgets (25 Interactive Widgets)
+
+<p align="center">
+  <img src="docs/screenshots/widgets.png" alt="DOTS.OS 25 Resizable Desktop Widgets" width="100%" />
+</p>
+
+Every single widget in **DOTS.OS** is **adaptively resizable** and sits natively on the Windows DWM desktop layer (above wallpaper, behind application windows, `Win+D` safe at 60–240 Hz):
+
+- **1-click preset cycle:** Click the top-right expand icon on any widget to toggle **`1×1` → `2×1` → `2×2`**.
+- **Free corner drag:** Drag the bottom-right corner handle freely between **`136px – 440px`**.
+- **Snap & persist:** Snaps cleanly to a **`16px` grid** and saves layout automatically to `widgets.json`.
+- **5 categories:** **All (25)** · **System** (CPU, GPU, Storage, Network, Battery) · **Time** (Analog, World Clock, Pomodoro, Stopwatch, Mini Calendar) · **Work** (To-Do Checklist, Countdown, Clipboard Vault, Mini Calculator, Daily Quote) · **Control** (Volume Dial, Quick Launch, Gaming Ping, Photo Frame, Quick Actions).
+
+---
+
+## Memory Footprint (`<25 MB RAM`)
+
+<p align="center">
+  <img src="docs/screenshots/ram-usage.png" alt="DOTS.OS Memory Footprint Comparison" width="100%" />
+</p>
+
+Unlike Electron or WebView2 desktop shells that spin up a hidden Chromium browser in the background, **DOTS.OS** is compiled natively in Rust on top of **Direct3D 11, Direct2D, and DirectComposition**:
+
+- **`<25 MB` idle RAM target** — live process telemetry available in **Settings → Profile & RAM**.
+- **Zero DLL injection** — safe for anti-cheat games, with a dedicated low-latency keyboard hook thread.
+- **`1.36 MB` standalone installer** — includes all 102 SVG icons and 4 bundled Nothing OS fonts offline.
+
+---
+
 ## Key Features
 
 | Feature | Description |
