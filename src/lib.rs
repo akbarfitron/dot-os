@@ -5,3 +5,4 @@ pub mod input;
 pub mod motion;
 pub mod optimizer;
 pub mod shell;
+pub mod updater;

@@ -48,6 +48,10 @@ use nothing_os::shell::audio::{
     get_master_volume_and_mute, step_master_volume, toggle_master_mute,
 };
 use nothing_os::shell::tray_apps::is_helper_window;
+use nothing_os::updater::{
+    check_github_update, download_and_launch_installer, spawn_startup_update_check, UpdateEvent,
+    UpdateInfo, CURRENT_VERSION, GITHUB_REPO,
+};
 use nothing_os::shell::{
     enumerate_switchable_windows, spawn_wa_notification_watcher, AltTabSwitcher,
     BackgroundTrayPopover, ClockPopover, ControlAction, ControlCenter, CustomizeAction,
@@ -888,6 +892,9 @@ fn main() {
     }
 
     let wa_rx = spawn_wa_notification_watcher();
+    let (update_tx, update_rx) = std::sync::mpsc::channel::<UpdateEvent>();
+    spawn_startup_update_check(update_tx.clone());
+    let mut pending_update: Option<UpdateInfo> = None;
     let (kbd_hook, kbd_rx) = KeyboardHookHandle::spawn();
     let mut last_tick = Instant::now();
     let mut last_topmost_assert = Instant::now();
@@ -1233,6 +1240,41 @@ fn main() {
                                 ),
                                 fullscreen_game_now,
                             );
+                        }
+                        CustomizeAction::CheckOrInstallUpdate => {
+                            if !customize.update_busy {
+                                customize.update_busy = true;
+                                let tx = update_tx.clone();
+                                if let Some(info) = pending_update.clone() {
+                                    customize.status_line =
+                                        format!("Mengunduh installer {}...", info.tag);
+                                    std::thread::spawn(move || {
+                                        if download_and_launch_installer(&info.download_url) {
+                                            let _ = tx.send(UpdateEvent::DownloadedAndLaunched(
+                                                info.tag,
+                                            ));
+                                        } else {
+                                            let _ = tx.send(UpdateEvent::DownloadFailed(
+                                                info.release_url,
+                                            ));
+                                        }
+                                    });
+                                } else {
+                                    customize.status_line =
+                                        "Mengecek pembaruan dari GitHub...".to_string();
+                                    std::thread::spawn(move || {
+                                        let ev = match check_github_update(
+                                            GITHUB_REPO,
+                                            CURRENT_VERSION,
+                                        ) {
+                                            Ok(Some(info)) => UpdateEvent::Available(info),
+                                            Ok(None) => UpdateEvent::UpToDate,
+                                            Err(()) => UpdateEvent::CheckFailed,
+                                        };
+                                        let _ = tx.send(ev);
+                                    });
+                                }
+                            }
                         }
                         CustomizeAction::None => {}
                     }
@@ -2108,6 +2150,60 @@ fn main() {
                 Toast::whatsapp(&wa_msg.sender, &wa_msg.body),
                 fullscreen_game_now,
             );
+            surface.ensure_topmost();
+            dirty = true;
+        }
+
+        // 2c. Drain background GitHub Releases update events
+        while let Ok(ev) = update_rx.try_recv() {
+            match ev {
+                UpdateEvent::Available(info) => {
+                    customize.update_busy = false;
+                    customize.update_available = Some(info.tag.clone());
+                    customize.status_line = format!(
+                        "Update {} tersedia! Klik tombol merah untuk pasang.",
+                        info.tag
+                    );
+                    notifications.push_toast(
+                        Toast::system(
+                            &format!("Update {} Tersedia", info.tag),
+                            "Buka Setelan → Profil & RAM → klik Update.",
+                        ),
+                        fullscreen_game_now,
+                    );
+                    pending_update = Some(info);
+                }
+                UpdateEvent::UpToDate => {
+                    customize.update_busy = false;
+                    customize.status_line =
+                        format!("dot-os v{CURRENT_VERSION} sudah versi terbaru.");
+                    notifications.push_toast(
+                        Toast::system("dot-os Terbaru", &customize.status_line),
+                        fullscreen_game_now,
+                    );
+                }
+                UpdateEvent::CheckFailed => {
+                    customize.update_busy = false;
+                    customize.status_line =
+                        "Gagal mengecek update (cek koneksi internet).".to_string();
+                }
+                UpdateEvent::DownloadedAndLaunched(tag) => {
+                    customize.update_busy = false;
+                    customize.status_line = format!(
+                        "Installer {tag} sudah dibuka. Tutup dot-os (Ctrl+Alt+Q) sebelum klik Install."
+                    );
+                    notifications.push_toast(
+                        Toast::system("Installer Siap", &customize.status_line),
+                        fullscreen_game_now,
+                    );
+                }
+                UpdateEvent::DownloadFailed(url) => {
+                    customize.update_busy = false;
+                    customize.status_line =
+                        "Membuka halaman GitHub Releases di browser...".to_string();
+                    let _ = launch_target(&url);
+                }
+            }
             surface.ensure_topmost();
             dirty = true;
         }

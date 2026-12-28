@@ -94,6 +94,7 @@ pub enum CustomizeAction {
     ApplySingleTweak(TweakId),
     OpenWidgetPicker,
     ToggleDesktopWidgets,
+    CheckOrInstallUpdate,
 }
 
 const SIDEBAR_ITEMS: [&str; 5] = [
@@ -122,6 +123,8 @@ pub struct CustomizeStudio {
     drag_offset: (f32, f32),
     pub hovered_zone: Option<u8>,
     pub widgets_enabled: bool,
+    pub update_available: Option<String>,
+    pub update_busy: bool,
     pub specs: PcSpecs,
     pub ram: LiveRamStats,
     last_ram_poll: Instant,
@@ -146,6 +149,8 @@ impl CustomizeStudio {
             drag_offset: (0.0, 0.0),
             hovered_zone: None,
             widgets_enabled: true,
+            update_available: None,
+            update_busy: false,
             specs: query_pc_specs(screen_w, screen_h),
             ram: query_live_ram_stats(),
             last_ram_poll: Instant::now(),
@@ -279,6 +284,15 @@ impl CustomizeStudio {
             }
         }
         if self.active_section == 0 {
+            let cx = px + 210.0;
+            let cw = pw - 234.0;
+            if x >= cx + cw - 178.0
+                && x <= cx + cw - 16.0
+                && y >= py + 470.0
+                && y <= py + 504.0
+            {
+                return Some(72); // Check / Install Update
+            }
             return None;
         }
         let cx = px + 210.0;
@@ -377,8 +391,17 @@ impl CustomizeStudio {
             }
         }
 
-        // Profil & RAM tab is a read-only telemetry dashboard
+        // Profil & RAM tab: update check/install button
         if self.active_section == 0 {
+            let cx = px + 210.0;
+            let cw = pw - 234.0;
+            if x >= cx + cw - 178.0
+                && x <= cx + cw - 16.0
+                && y >= py + 470.0
+                && y <= py + 504.0
+            {
+                return CustomizeAction::CheckOrInstallUpdate;
+            }
             return CustomizeAction::None;
         }
 
@@ -723,7 +746,9 @@ impl CustomizeStudio {
 
             // Sidebar footer build badge
             if let Ok(ver_fmt) = fonts.format(FONT_MONO, 9.0, false, false) {
-                let v: Vec<u16> = "NOTHING OS 5.0  ·  NATIVE D2D".encode_utf16().collect();
+                let v: Vec<u16> = format!("DOT-OS v{}  ·  NATIVE D2D", env!("CARGO_PKG_VERSION"))
+                    .encode_utf16()
+                    .collect();
                 ID2D1RenderTarget::DrawText(
                     dc,
                     &v,
@@ -980,9 +1005,12 @@ impl CustomizeStudio {
                 dc.DrawRoundedRectangle(&app_card, &border, 1.1, None);
 
                 if let Ok(lfmt) = fonts.format(FONT_MONO, 9.5, true, false) {
-                    let lbl: Vec<u16> = "JEJAK MEMORI NOTHING DESKTOP OS (PROSES INI)"
-                        .encode_utf16()
-                        .collect();
+                    let lbl: Vec<u16> = format!(
+                        "JEJAK MEMORI DOT-OS v{} (PROSES INI)",
+                        env!("CARGO_PKG_VERSION")
+                    )
+                    .encode_utf16()
+                    .collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &lbl,
@@ -990,7 +1018,7 @@ impl CustomizeStudio {
                         &D2D_RECT_F {
                             left: cx + 18.0,
                             top: py + 460.0,
-                            right: cx + cw - 130.0,
+                            right: cx + cw - 186.0,
                             bottom: py + 478.0,
                         },
                         &muted,
@@ -1009,7 +1037,7 @@ impl CustomizeStudio {
                         &D2D_RECT_F {
                             left: cx + 18.0,
                             top: py + 482.0,
-                            right: cx + cw - 130.0,
+                            right: cx + cw - 186.0,
                             bottom: py + 518.0,
                         },
                         &white,
@@ -1017,25 +1045,59 @@ impl CustomizeStudio {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
                 }
-                let badge = D2D1_ROUNDED_RECT {
+                let upd_btn = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
-                        left: cx + cw - 126.0,
-                        top: py + 474.0,
+                        left: cx + cw - 178.0,
+                        top: py + 470.0,
                         right: cx + cw - 16.0,
-                        bottom: py + 502.0,
+                        bottom: py + 504.0,
                     },
-                    radiusX: 14.0,
-                    radiusY: 14.0,
+                    radiusX: 17.0,
+                    radiusY: 17.0,
                 };
-                dc.FillRoundedRectangle(&badge, &white);
+                let upd_hov = self.hovered_zone == Some(72);
+                let has_upd = self.update_available.is_some();
+                dc.FillRoundedRectangle(
+                    &upd_btn,
+                    if has_upd {
+                        &red
+                    } else if upd_hov {
+                        &white
+                    } else {
+                        &card_hover
+                    },
+                );
+                dc.DrawRoundedRectangle(
+                    &upd_btn,
+                    if has_upd || upd_hov { &white } else { &border },
+                    1.1,
+                    None,
+                );
                 if let Ok(bfmt) = fonts.format(FONT_MONO, 9.5, true, true) {
-                    let bt: Vec<u16> = "ULTRA-RINGAN".encode_utf16().collect();
+                    let label = if self.update_busy {
+                        if has_upd {
+                            "MENGUNDUH...".to_string()
+                        } else {
+                            "MENGECEK...".to_string()
+                        }
+                    } else if let Some(ref tag) = self.update_available {
+                        format!("UPDATE {tag}")
+                    } else {
+                        "CEK UPDATE".to_string()
+                    };
+                    let bt: Vec<u16> = label.encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &bt,
                         &bfmt,
-                        &badge.rect,
-                        &black,
+                        &upd_btn.rect,
+                        if has_upd {
+                            &white
+                        } else if upd_hov {
+                            &black
+                        } else {
+                            &white
+                        },
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         DWRITE_MEASURING_MODE_NATURAL,
                     );

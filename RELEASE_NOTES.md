@@ -5,6 +5,17 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.1.2 — 28 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.1.2.exe`
+
+### Fitur Baru
+- **Notifikasi Update Otomatis dari GitHub Releases (`akbarfitron/dot-os`):**
+  - Saat aplikasi dijalankan, `dot-os` otomatis mengecek rilis terbaru di GitHub di belakang layar (6 detik setelah startup, 0 RAM saat idle, tanpa jendela CMD).
+  - Jika ada versi lebih baru, muncul notifikasi toast dan tombol merah **`UPDATE vX.Y.Z`** di **Setelan → Profil & RAM** untuk langsung mengunduh & membuka installer terbaru.
+  - Tersedia juga tombol manual **`CEK UPDATE`** di **Setelan → Profil & RAM**.
+
+---
+
 ## v1.1.1 — 28 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.1.1.exe`
 
