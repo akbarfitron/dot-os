@@ -1,0 +1,108 @@
+<p align="center">
+  <img src="docs/screenshots/hero-banner.png" alt="DOTS.OS Banner" width="100%" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/akbarfitron/dot-os/releases/latest">
+    <img src="https://img.shields.io/github/v/release/akbarfitron/dot-os?color=D51820&label=Release&style=flat-square" alt="Latest Release" />
+  </a>
+  <img src="https://img.shields.io/badge/Windows-10%20%26%2011%20(64--bit)-0A0A0C?style=flat-square" alt="Windows 10 & 11" />
+  <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20Direct2D-18181B?style=flat-square" alt="Rust + Direct2D" />
+  <img src="https://img.shields.io/badge/RAM%20Idle-%3C25%20MB-18181B?style=flat-square" alt="RAM Idle" />
+  <img src="https://img.shields.io/badge/Language-EN%20%7C%20ID-18181B?style=flat-square" alt="EN | ID" />
+</p>
+
+<p align="center">
+  A minimalist <strong>Nothing OS-inspired</strong> desktop shell for <strong>Windows 10 & 11 (64-bit)</strong> — built natively with Rust, Direct3D 11, Direct2D, and DirectComposition. Zero Electron, zero hidden browser, anti-cheat safe.
+</p>
+
+<p align="center">
+  <a href="https://github.com/akbarfitron/dot-os/releases/latest"><strong>⬇ Download Latest Installer (v1.1.5)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="RELEASE_NOTES.md">Release Notes</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/akbarfitron/dot-os/issues">Report a Bug</a>
+</p>
+
+---
+
+## Preview
+
+<p align="center">
+  <img src="docs/screenshots/overview.png" alt="DOTS.OS Overview — Desktop & Lockscreen" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/desktop.png" alt="Desktop Shell" width="100%" />
+      <p align="center"><sub><strong>Desktop Shell</strong> — 3-Pill Menu Bar, Dynamic Notch, Widgets & Dock</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/lockscreen.png" alt="Lockscreen" width="100%" />
+      <p align="center"><sub><strong>Lockscreen</strong> — Editorial Serif, Dot-Matrix & Micrographics</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/spotlight.png" alt="Spotlight" width="100%" />
+      <p align="center"><sub><strong>Spotlight (Alt+Space)</strong> — Instant app search & inline calculator</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/control-center.png" alt="Control Center" width="100%" />
+      <p align="center"><sub><strong>Control Center</strong> — Binary flip toggles & quick sliders</sub></p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## Key Features
+
+| Feature | Description |
+| :--- | :--- |
+| **Ultra-Lightweight (`<25 MB RAM`)** | Native Rust + Direct3D 11 + Direct2D + DirectComposition. No Electron, no WebView2 overhead. |
+| **25 Interactive Desktop Widgets** | Adaptive resizing (`1×1` → `2×1` → `2×2` or free corner drag), `16px` snap grid, rendered on the native DWM desktop layer (`Win+D` & smooth multi-window layering). |
+| **Dynamic Notch** | Live media control (GSMTC) with animated equalizer, Audio Output Switcher, Timer, Screen Capture (`ms-screensketch:`), and compact power buttons. |
+| **Dark Glass Dock & Menu Bar** | Toggle minimize/raise windows, live hover previews, 102 custom SVG icons with 4 style variants, and 4 bundled Nothing OS fonts (`NDOT 47`, `Geist`, `Geist Mono`, `Newsreader`). |
+| **Built-in `EN \| ID` Language Switcher** | Switch between English and Indonesian right from the Settings header — saved automatically and applied instantly with no restart. |
+| **Automatic GitHub Update Checks** | Checks GitHub Releases quietly in the background on startup and displays a one-click **`UPDATE vX.Y.Z`** button inside Settings → Profile & RAM. |
+| **Gaming-Friendly** | Calm WhatsApp toast notifications with **`Alt+R`** quick reply and automatic fullscreen game detection. |
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Alt + Space` | Open Spotlight instant search & calculator |
+| `Win` | Open Start Menu (type immediately to search) |
+| `Alt + R` | Quick-reply to WhatsApp notifications in gaming mode |
+| `Ctrl + Alt + Q` | Quit `dot-os` safely |
+
+---
+
+## Quick Install
+
+1. Go to the [**Releases**](https://github.com/akbarfitron/dot-os/releases/latest) page.
+2. Download **`NothingDesktopOS-Setup-v1.1.5.exe`**.
+3. Run the installer — no Administrator privileges required; bundled fonts and icons install automatically per user.
+4. Starting from `v1.1.2`, future updates are detected automatically inside the app.
+
+---
+
+## Build from Source
+
+Requires Rust (`stable-x86_64-pc-windows-gnu` or MSVC) on Windows 10/11:
+
+```powershell
+cargo test --offline
+cargo build --release --offline
+powershell -ExecutionPolicy Bypass -File ".\installer\build_installer.ps1"
+```
+
+---
+
+## GitHub Social Preview
+
+A ready-to-use `1280 × 640 px` social preview image is included at [`docs/screenshots/social-preview.png`](docs/screenshots/social-preview.png). Upload it under **Settings → General → Social preview** in this repository.
