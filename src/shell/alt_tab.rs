@@ -566,12 +566,57 @@ pub fn map_exe_and_title_to_svg(exe_lower: &str, title: &str) -> &'static str {
         "cinema4d"
     } else if exe.contains("blender") {
         "blender"
-    } else if exe.contains("figma") || exe.contains("figcraft") {
+    } else if exe.contains("figcraft") {
+        "figcraft"
+    } else if exe.contains("artcraft") {
+        "artcraft"
+    } else if exe.contains("figma") {
         "figma"
+    } else if exe.contains("media encoder") {
+        "media_encoder"
+    } else if exe.contains("maxon") {
+        "maxon"
+    } else if exe.contains("misterhorse") || exe.contains("mister horse") {
+        "mister_horse"
+    } else if exe.contains("voicemod") {
+        "voicemod"
+    } else if exe.contains("claude") {
+        "claude"
     } else if exe.contains("chatgpt") {
         "chatgpt"
-    } else if exe.contains("antigravity")
-        || exe == "code.exe"
+    } else if exe.contains("antigravity") {
+        "antigravity"
+    } else if exe.contains("vodka") {
+        "vodka"
+    } else if exe.contains("netmarble") {
+        "netmarble"
+    } else if exe.contains("sevenknights") || exe.contains("projectre") {
+        "seven_knights"
+    } else if exe.contains("silverpalace") {
+        "silver_palace"
+    } else if exe.contains("windhawk") {
+        "windhawk"
+    } else if exe.contains("mangodisk") {
+        "mangodisk"
+    } else if exe.contains("cyberspace") {
+        "cyberspace"
+    } else if exe.contains("misterdownload") {
+        "mister_download"
+    } else if exe.contains("tailremote") {
+        "tailremote"
+    } else if exe.contains("mstsc") {
+        "remote_desktop"
+    } else if exe.contains("taskmgr") {
+        "task_manager"
+    } else if exe.contains("regedit") {
+        "registry_editor"
+    } else if exe.contains("sechealth") || exe.contains("defender") {
+        "windows_security"
+    } else if exe.contains("realtek") {
+        "realtek_audio"
+    } else if exe.contains("nothing-os") {
+        "nothing_os"
+    } else if exe == "code.exe"
         || exe.contains("code - insiders")
         || exe.contains("cursor")
         || exe.contains("windsurf")
@@ -774,8 +819,8 @@ mod tests {
         assert_eq!(map_exe_to_svg("photoshop.exe"), "photoshop");
         assert_eq!(map_exe_to_svg("windowsterminal.exe"), "terminal");
         assert_eq!(map_exe_to_svg("code.exe"), "terminal");
-        assert_eq!(map_exe_to_svg("antigravity.exe"), "terminal");
-        assert_eq!(map_exe_to_svg("figcraft.exe"), "figma");
+        assert_eq!(map_exe_to_svg("antigravity.exe"), "antigravity");
+        assert_eq!(map_exe_to_svg("figcraft.exe"), "figcraft");
         assert_eq!(map_exe_to_svg("unknown_custom_app.exe"), "monitor");
         assert_eq!(
             map_exe_and_title_to_svg("applicationframehost.exe", "WhatsApp"),

@@ -1832,6 +1832,10 @@ fn main() {
                 HotkeyEvent::KeyChar(ch) => {
                     if notifications.reply_open {
                         notifications.type_char(ch);
+                    } else if start_menu.open {
+                        start_menu.close();
+                        spotlight.open_search();
+                        spotlight.type_char(ch);
                     } else if spotlight.open {
                         spotlight.type_char(ch);
                     } else if notes_app.open {
@@ -2361,6 +2365,7 @@ fn main() {
 
         let any_text_capture = notifications.reply_open
             || spotlight.open
+            || start_menu.open
             || notes_app.open
             || calc_app.open
             || lockscreen.locked;

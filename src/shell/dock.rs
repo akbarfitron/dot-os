@@ -626,6 +626,76 @@ pub fn map_shortcut_name_to_svg(lower: &str) -> &'static str {
         "linkedin.svg"
     } else if lower.contains("chatgpt") {
         "chatgpt.svg"
+    } else if lower.contains("antigravity") {
+        "antigravity.svg"
+    } else if lower.contains("claude") {
+        "claude.svg"
+    } else if lower.contains("figcraft") {
+        "figcraft.svg"
+    } else if lower.contains("artcraft") {
+        "artcraft.svg"
+    } else if lower.contains("media encoder") {
+        "media_encoder.svg"
+    } else if lower.contains("maxon") {
+        "maxon.svg"
+    } else if lower.contains("mister horse") {
+        "mister_horse.svg"
+    } else if lower.contains("voicemod") {
+        "voicemod.svg"
+    } else if lower.contains("grand theft auto") || lower.contains("gta") {
+        "gta_vi.svg"
+    } else if lower.contains("vodka") {
+        "vodka.svg"
+    } else if lower.contains("game bar") {
+        "game_bar.svg"
+    } else if lower.contains("netmarble") {
+        "netmarble.svg"
+    } else if lower.contains("seven knights") {
+        "seven_knights.svg"
+    } else if lower.contains("silver palace") {
+        "silver_palace.svg"
+    } else if lower.contains("nothing desktop") || lower == "nothing os" {
+        "nothing_os.svg"
+    } else if lower.contains("windhawk") {
+        "windhawk.svg"
+    } else if lower.contains("mangodisk") {
+        "mangodisk.svg"
+    } else if lower.contains("cyberspace") {
+        "cyberspace.svg"
+    } else if lower.contains("mister download") {
+        "mister_download.svg"
+    } else if lower.contains("tailremote") {
+        "tailremote.svg"
+    } else if lower.contains("remote desktop") || lower == "mstsc" {
+        "remote_desktop.svg"
+    } else if lower.contains("control panel") {
+        "control_panel.svg"
+    } else if lower.contains("task manager") || lower.contains("resource monitor") || lower.contains("performance monitor") {
+        "task_manager.svg"
+    } else if lower.contains("security") || lower.contains("defender") || lower.contains("firewall") {
+        "windows_security.svg"
+    } else if lower.contains("realtek") {
+        "realtek_audio.svg"
+    } else if lower.contains("registry") || lower.contains("regedit") {
+        "registry_editor.svg"
+    } else if lower.contains("disk cleanup") || lower.contains("defrag") || lower.contains("recovery") {
+        "disk_cleanup.svg"
+    } else if lower.contains("event viewer") {
+        "event_viewer.svg"
+    } else if lower.contains("services") || lower.contains("component services") {
+        "services.svg"
+    } else if lower.contains("live caption") {
+        "live_captions.svg"
+    } else if lower.contains("magnif") {
+        "magnifier.svg"
+    } else if lower.contains("on-screen keyboard") || lower == "osk" {
+        "keyboard_osk.svg"
+    } else if lower.contains("print") || lower.contains("fax") {
+        "print_mgmt.svg"
+    } else if lower.contains("backup") {
+        "backup.svg"
+    } else if lower.contains("ubuntu") {
+        "ubuntu.svg"
     } else if lower.contains("figma") {
         "figma.svg"
     } else if lower.contains("vlc") {
