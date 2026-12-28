@@ -38,6 +38,37 @@ pub enum LockClockStyle {
     Micrographics,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Language {
+    #[default]
+    Id,
+    En,
+}
+
+impl Language {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Language::Id => "ID",
+            Language::En => "EN",
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Language::Id => "Bahasa Indonesia",
+            Language::En => "English",
+        }
+    }
+}
+
+/// Picks the localized UI string for the active language.
+pub const fn tr<'a>(lang: Language, id: &'a str, en: &'a str) -> &'a str {
+    match lang {
+        Language::Id => id,
+        Language::En => en,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinnedApp {
     pub id: String,
@@ -54,6 +85,7 @@ pub struct AppConfig {
     pub icon_variant: IconVariant,
     pub font_mode: FontMode,
     pub lockscreen_clock: LockClockStyle,
+    pub language: Language,
     pub game_mode_whitelist: Vec<String>,
     pub gaming_reply_hotkey: String,
     pub shell_replacement_enabled: bool,
@@ -68,6 +100,7 @@ impl Default for AppConfig {
             icon_variant: IconVariant::DarkMono,
             font_mode: FontMode::EditorialSerif,
             lockscreen_clock: LockClockStyle::EditorialSerif,
+            language: Language::Id,
             game_mode_whitelist: vec!["WhatsApp".to_string(), "Discord".to_string()],
             gaming_reply_hotkey: "Alt+R".to_string(),
             shell_replacement_enabled: false,
@@ -181,6 +214,7 @@ mod tests {
             icon_variant: IconVariant::ActiveRed,
             font_mode: FontMode::GeometricSans,
             lockscreen_clock: LockClockStyle::DotMatrix,
+            language: Language::En,
             game_mode_whitelist: vec!["WhatsApp".into(), "Discord".into(), "Telegram".into()],
             gaming_reply_hotkey: "Ctrl+Shift+R".into(),
             shell_replacement_enabled: true,

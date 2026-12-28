@@ -133,6 +133,13 @@ if (Test-Path $srcFonts) {
     $fontCount = (Get-ChildItem (Join-Path $stage "assets\fonts") -File).Count
     Write-Output "Staged $fontCount Nothing OS font files"
 }
+$srcLogo = Join-Path $root "assets\logo"
+if (Test-Path $srcLogo) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $stage "assets\logo") | Out-Null
+    Copy-Item -Force (Join-Path $srcLogo "*.png") (Join-Path $stage "assets\logo")
+    $logoCount = (Get-ChildItem (Join-Path $stage "assets\logo") -Filter *.png).Count
+    Write-Output "Staged $logoCount DOTS.OS logo files"
+}
 
 # 3. Embed nothing-os.ico & manifest into staged nothing-os.exe
 Add-Type -TypeDefinition @"

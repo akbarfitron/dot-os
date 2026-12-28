@@ -36,7 +36,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
 };
 
-use crate::config::COLOR_NOTHING_RED;
+use crate::config::{tr, Language, COLOR_NOTHING_RED};
 use crate::gpu::{hex_color, FontPalette, SvgIconCache, FONT_MONO, FONT_NDOT, FONT_SANS, FONT_SERIF};
 use crate::motion::Spring1D;
 use crate::shell::widgets_extra::ExtraWidgetState;
@@ -188,6 +188,7 @@ pub enum WidgetKind {
 }
 
 const PICKER_CATEGORIES: [&str; 5] = ["SEMUA", "SISTEM", "WAKTU", "KERJA", "KONTROL"];
+const PICKER_CATEGORIES_EN: [&str; 5] = ["ALL", "SYSTEM", "TIME", "WORK", "CONTROL"];
 const PICKER_VISIBLE_ROWS: usize = 6;
 
 impl WidgetKind {
@@ -253,12 +254,17 @@ impl WidgetKind {
 
     /// Display label shown in the Widget Picker.
     pub fn label(self) -> &'static str {
+        self.label_lang(Language::Id)
+    }
+
+    /// Localized display label shown in the Widget Picker.
+    pub fn label_lang(self, lang: Language) -> &'static str {
         match self {
-            WidgetKind::Clock => "Jam Nothing",
-            WidgetKind::SystemRam => "Monitor RAM",
-            WidgetKind::Weather => "Cuaca Lokal",
-            WidgetKind::QuickNote => "Catatan Cepat",
-            WidgetKind::Media => "Kontrol Media",
+            WidgetKind::Clock => tr(lang, "Jam Nothing", "Nothing Clock"),
+            WidgetKind::SystemRam => tr(lang, "Monitor RAM", "RAM Monitor"),
+            WidgetKind::Weather => tr(lang, "Cuaca Lokal", "Local Weather"),
+            WidgetKind::QuickNote => tr(lang, "Catatan Cepat", "Quick Note"),
+            WidgetKind::Media => tr(lang, "Kontrol Media", "Media Control"),
             WidgetKind::CpuLoad => "CPU Load Dial",
             WidgetKind::GpuTemp => "GPU Temp & Load",
             WidgetKind::StorageDrives => "Storage Drives",
@@ -284,32 +290,37 @@ impl WidgetKind {
 
     /// Short description shown in the Widget Picker.
     pub fn subtitle(self) -> &'static str {
+        self.subtitle_lang(Language::Id)
+    }
+
+    /// Localized short description shown in the Widget Picker.
+    pub fn subtitle_lang(self, lang: Language) -> &'static str {
         match self {
-            WidgetKind::Clock => "Jam NDOT 47, tanggal & dial analog",
-            WidgetKind::SystemRam => "Pemakaian RAM real-time & LED bar",
-            WidgetKind::Weather => "Suhu lokal & prakiraan harian",
-            WidgetKind::QuickNote => "Pratinjau otomatis Nothing Notes",
-            WidgetKind::Media => "Putar / jeda & lompat trek cepat",
-            WidgetKind::CpuLoad => "Beban CPU real-time & grafik LED core",
-            WidgetKind::GpuTemp => "Suhu, beban & VRAM GPU saat kerja/game",
-            WidgetKind::StorageDrives => "Auto-detect kapasitas bebas SSD & HDD",
-            WidgetKind::NetworkSpeed => "Kecepatan unduh & unggah real-time",
-            WidgetKind::BatteryPower => "Binary Flip daya baterai & status AC",
-            WidgetKind::AnalogClock => "Jam analog minimalis dengan titik detik",
-            WidgetKind::WorldClock => "Pantau 1–4 zona waktu dunia sekaligus",
-            WidgetKind::PomodoroFocus => "Timer fokus 1-klik + preset 25/50/5m",
-            WidgetKind::Stopwatch => "Stopwatch cepat + catatan 4 lap",
-            WidgetKind::MiniCalendar => "Tanggal harian, mingguan & grid bulan",
-            WidgetKind::ChecklistTodo => "Binary Flip checklist tugas 1-klik",
-            WidgetKind::CountdownEvent => "Hitung mundur jadwal / deadline penting",
-            WidgetKind::ClipboardVault => "Riwayat 3 teks terakhir + 1-klik salin",
-            WidgetKind::MiniCalculator => "Hitung cepat langsung di desktop",
-            WidgetKind::DailyQuote => "Kutipan editorial harian Newsreader",
-            WidgetKind::VolumeDial => "Scroll / klik atur volume master PC",
-            WidgetKind::QuickLaunch4 => "4 pintasan aplikasi favorit 1-klik",
-            WidgetKind::GamingPing => "Cek ping & kestabilan koneksi live",
-            WidgetKind::PhotoFrame => "Bingkai visual galeri interaktif",
-            WidgetKind::QuickActions => "Lock, Screenshot, Sleep & Mute 1-klik",
+            WidgetKind::Clock => tr(lang, "Jam NDOT 47, tanggal & dial analog", "NDOT 47 clock, date & analog dial"),
+            WidgetKind::SystemRam => tr(lang, "Pemakaian RAM real-time & LED bar", "Real-time RAM usage & LED bar"),
+            WidgetKind::Weather => tr(lang, "Suhu lokal & prakiraan harian", "Local temperature & daily forecast"),
+            WidgetKind::QuickNote => tr(lang, "Pratinjau otomatis Nothing Notes", "Auto preview of Nothing Notes"),
+            WidgetKind::Media => tr(lang, "Putar / jeda & lompat trek cepat", "Play / pause & quick track skip"),
+            WidgetKind::CpuLoad => tr(lang, "Beban CPU real-time & grafik LED core", "Live CPU load & core LED graph"),
+            WidgetKind::GpuTemp => tr(lang, "Suhu, beban & VRAM GPU saat kerja/game", "GPU temp, load & VRAM monitor"),
+            WidgetKind::StorageDrives => tr(lang, "Auto-detect kapasitas bebas SSD & HDD", "Auto-detect free SSD & HDD space"),
+            WidgetKind::NetworkSpeed => tr(lang, "Kecepatan unduh & unggah real-time", "Live download & upload speeds"),
+            WidgetKind::BatteryPower => tr(lang, "Binary Flip daya baterai & status AC", "Binary Flip battery & AC status"),
+            WidgetKind::AnalogClock => tr(lang, "Jam analog minimalis dengan titik detik", "Minimal analog clock with second dot"),
+            WidgetKind::WorldClock => tr(lang, "Pantau 1–4 zona waktu dunia sekaligus", "Track 1–4 world time zones"),
+            WidgetKind::PomodoroFocus => tr(lang, "Timer fokus 1-klik + preset 25/50/5m", "1-click focus timer + 25/50/5m presets"),
+            WidgetKind::Stopwatch => tr(lang, "Stopwatch cepat + catatan 4 lap", "Quick stopwatch + 4 lap history"),
+            WidgetKind::MiniCalendar => tr(lang, "Tanggal harian, mingguan & grid bulan", "Daily, weekly & full month grid"),
+            WidgetKind::ChecklistTodo => tr(lang, "Binary Flip checklist tugas 1-klik", "Binary Flip 1-click task checklist"),
+            WidgetKind::CountdownEvent => tr(lang, "Hitung mundur jadwal / deadline penting", "Count down days to deadlines"),
+            WidgetKind::ClipboardVault => tr(lang, "Riwayat 3 teks terakhir + 1-klik salin", "Last 3 copied items, 1-click copy"),
+            WidgetKind::MiniCalculator => tr(lang, "Hitung cepat langsung di desktop", "Quick math right on your desktop"),
+            WidgetKind::DailyQuote => tr(lang, "Kutipan editorial harian Newsreader", "Daily Newsreader editorial quote"),
+            WidgetKind::VolumeDial => tr(lang, "Scroll / klik atur volume master PC", "Scroll / click master PC volume"),
+            WidgetKind::QuickLaunch4 => tr(lang, "4 pintasan aplikasi favorit 1-klik", "4 favorite app shortcuts, 1-click"),
+            WidgetKind::GamingPing => tr(lang, "Cek ping & kestabilan koneksi live", "Live ping & connection stability"),
+            WidgetKind::PhotoFrame => tr(lang, "Bingkai visual galeri interaktif", "Interactive gallery visual frame"),
+            WidgetKind::QuickActions => tr(lang, "Lock, Screenshot, Sleep & Mute 1-klik", "1-click Lock, Screenshot, Sleep & Mute"),
         }
     }
 
@@ -679,6 +690,7 @@ pub struct DesktopWidgets {
     pub enabled: bool,
     pub edit_mode: bool,
     pub picker_open: bool,
+    pub lang: Language,
     pub widgets: Vec<DesktopWidgetInstance>,
     screen_w: u32,
     screen_h: u32,
@@ -737,6 +749,7 @@ impl DesktopWidgets {
             enabled: true,
             edit_mode: false,
             picker_open: false,
+            lang: Language::Id,
             widgets,
             screen_w,
             screen_h,
@@ -3516,7 +3529,11 @@ impl DesktopWidgets {
             }
 
             // 5 Category Filter Tabs
-            for (ci, clbl) in PICKER_CATEGORIES.iter().enumerate() {
+            let cat_labels = match self.lang {
+                Language::Id => &PICKER_CATEGORIES,
+                Language::En => &PICKER_CATEGORIES_EN,
+            };
+            for (ci, clbl) in cat_labels.iter().enumerate() {
                 let tr = self.picker_category_rect(ci);
                 let active = self.picker_category == ci;
                 let hovered = self.hover == HoverControl::PickerCategory(ci);
@@ -3630,7 +3647,7 @@ impl DesktopWidgets {
                 svgs.draw_icon_alpha(dc, kind.icon_name(), r.0 + 14.0, ry + 14.0, 24.0, "#FFFFFF", alpha);
 
                 if let Ok(lf) = fonts.format(FONT_SANS, 13.5, true, false) {
-                    let lu: Vec<u16> = kind.label().encode_utf16().collect();
+                    let lu: Vec<u16> = kind.label_lang(self.lang).encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &lu,
@@ -3647,7 +3664,7 @@ impl DesktopWidgets {
                     );
                 }
                 if let Ok(df) = fonts.format(FONT_MONO, 9.0, false, false) {
-                    let du: Vec<u16> = kind.subtitle().encode_utf16().collect();
+                    let du: Vec<u16> = kind.subtitle_lang(self.lang).encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &du,

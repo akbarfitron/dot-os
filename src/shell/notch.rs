@@ -23,7 +23,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
 };
 
-use crate::config::{FontMode, COLOR_NOTHING_RED};
+use crate::config::{tr, FontMode, Language, COLOR_NOTHING_RED};
 use crate::gpu::{hex_color, FontPalette, SvgIconCache, FONT_MONO, FONT_NDOT, FONT_SANS};
 use crate::motion::Spring1D;
 use crate::shell::audio::{
@@ -95,6 +95,7 @@ pub struct NotchPopover {
     pub open: bool,
     pub tab: NotchTab,
     pub font_mode: FontMode,
+    pub lang: Language,
     pub playing: bool,
     pub track_title: String,
     pub track_artist: String,
@@ -125,6 +126,7 @@ impl NotchPopover {
             open: false,
             tab: NotchTab::Audio,
             font_mode: FontMode::EditorialSerif,
+            lang: Language::Id,
             playing: false,
             track_title: "Tidak Ada Media".to_string(),
             track_artist: "MEDIA WINDOWS".to_string(),
@@ -582,19 +584,19 @@ impl NotchPopover {
             dc.DrawRoundedRectangle(&rr, &border, 1.2, None);
 
             // 4-Tab Strip
-            let tr = D2D1_ROUNDED_RECT {
+            let tab_rect = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F { left: px + 18.0, top: py + 16.0, right: px + pw - 18.0, bottom: py + 52.0 },
                 radiusX: 18.0,
                 radiusY: 18.0,
             };
-            dc.FillRoundedRectangle(&tr, &tab_bg);
+            dc.FillRoundedRectangle(&tab_rect, &tab_bg);
 
             if let Ok(tfmt) = fonts.format(FONT_MONO, 10.5, true, true) {
                 let labels = [
-                    (NotchTab::Music, "MUSIK"),
+                    (NotchTab::Music, tr(self.lang, "MUSIK", "MUSIC")),
                     (NotchTab::Audio, "AUDIO"),
                     (NotchTab::Timer, "TIMER"),
-                    (NotchTab::Recorder, "TANGKAP"),
+                    (NotchTab::Recorder, tr(self.lang, "TANGKAP", "CAPTURE")),
                 ];
                 let tw = (pw - 36.0) / 4.0;
                 for (i, (tb, lbl)) in labels.iter().enumerate() {
@@ -619,9 +621,21 @@ impl NotchPopover {
                 NotchTab::Audio => {
                     if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
                         let _ = hfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                        let h: Vec<u16> = "VOLUME UTAMA  ·  OUTPUT AKTIF".encode_utf16().collect();
+                        let h: Vec<u16> = tr(
+                            self.lang,
+                            "VOLUME UTAMA  ·  OUTPUT AKTIF",
+                            "MASTER VOLUME  ·  ACTIVE OUTPUT",
+                        )
+                        .encode_utf16()
+                        .collect();
                         ID2D1RenderTarget::DrawText(dc, &h, &hfmt, &D2D_RECT_F { left: px + 24.0, top: py + 62.0, right: px + pw - 96.0, bottom: py + 88.0 }, &red, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-                        let h2: Vec<u16> = "PILIH PERANGKAT OUTPUT AUDIO (1-KLIK PINDAH)".encode_utf16().collect();
+                        let h2: Vec<u16> = tr(
+                            self.lang,
+                            "PILIH PERANGKAT OUTPUT AUDIO (1-KLIK PINDAH)",
+                            "SELECT AUDIO OUTPUT DEVICE (1-CLICK SWITCH)",
+                        )
+                        .encode_utf16()
+                        .collect();
                         ID2D1RenderTarget::DrawText(dc, &h2, &hfmt, &D2D_RECT_F { left: px + 24.0, top: py + 138.0, right: px + pw - 24.0, bottom: py + 158.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
                     if let Ok(nfmt) = fonts.format(FONT_NDOT, 18.0, true, false) {
@@ -857,9 +871,9 @@ impl NotchPopover {
                     dc.DrawRoundedRectangle(&act_rr, if self.timer_running || btn_hovered { &red } else { &border }, 1.2, None);
                     if let Ok(cfmt) = fonts.format(FONT_MONO, 11.5, true, true) {
                         let lbl = if self.timer_running {
-                            "●  JEDA TIMER FOKUS"
+                            tr(self.lang, "●  JEDA TIMER FOKUS", "●  PAUSE FOCUS TIMER")
                         } else {
-                            "▶  MULAI TIMER FOKUS"
+                            tr(self.lang, "▶  MULAI TIMER FOKUS", "▶  START FOCUS TIMER")
                         };
                         let cu: Vec<u16> = lbl.encode_utf16().collect();
                         let fg = if !self.timer_running && btn_hovered { &black } else { &white };
@@ -868,13 +882,19 @@ impl NotchPopover {
                 }
                 NotchTab::Recorder => {
                     if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
-                        let h: Vec<u16> = "TANGKAP LAYAR  ·  1-KLIK TANPA BUKA SNIPPING TOOL".encode_utf16().collect();
+                        let h: Vec<u16> = tr(
+                            self.lang,
+                            "TANGKAP & REKAM LAYAR  ·  SNIPPING TOOL EDITOR",
+                            "CAPTURE & RECORD SCREEN  ·  SNIPPING TOOL EDITOR",
+                        )
+                        .encode_utf16()
+                        .collect();
                         ID2D1RenderTarget::DrawText(dc, &h, &hfmt, &D2D_RECT_F { left: px + 24.0, top: py + 66.0, right: px + pw - 24.0, bottom: py + 84.0 }, &red, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
                     let card_rects = self.recorder_card_rects();
                     let cards = [
-                        (0u8, "camera", "SCREENSHOT", "Area / Jendela (Win+Shift+S)", false),
-                        (1u8, "video", "REKAM LAYAR", "Rekam Video (Win+Alt+R)", true),
+                        (0u8, "camera", "SCREENSHOT", tr(self.lang, "Editor Snipping Tool", "Snipping Tool Editor"), false),
+                        (1u8, "video", tr(self.lang, "REKAM LAYAR", "SCREEN RECORD"), tr(self.lang, "Rekam Video (Win+Alt+R)", "Record Video (Win+Alt+R)"), true),
                     ];
                     let t_fmt = fonts.format(FONT_MONO, 11.5, true, true).ok();
                     let s_fmt = fonts.format(FONT_SANS, 10.5, false, true).ok();

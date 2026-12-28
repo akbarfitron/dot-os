@@ -34,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use nothing_os::apps::{NothingCalculator, NothingNotes};
 use nothing_os::config::{
-    default_config_path, load_config_from, save_config_atomic, AppConfig,
+    default_config_path, load_config_from, save_config_atomic, tr, AppConfig,
 };
 use nothing_os::gpu::{
     is_fullscreen_game_active, point_hits_desktop_or_hwnd, GpuContext, OverlaySurface,
@@ -881,6 +881,7 @@ fn main() {
     let mut control_center = ControlCenter::new(screen_w, &cfg);
     let mut notch = NotchPopover::new(screen_w);
     notch.set_font_mode(cfg.font_mode);
+    notch.lang = cfg.language;
     let mut clock_popover = ClockPopover::new(screen_w);
     let mut start_menu = StartMenuOverlay::new(screen_w, screen_h);
     let mut customize = CustomizeStudio::new(screen_w, screen_h, &cfg);
@@ -888,6 +889,7 @@ fn main() {
     let mut tray_apps = BackgroundTrayPopover::new(screen_w);
     let mut volume_osd = VolumeOsd::new(screen_w, screen_h);
     let mut widgets = DesktopWidgets::new(screen_w, screen_h);
+    widgets.lang = cfg.language;
     if widget_surface.is_none() {
         let _ = widgets.set_occluders(&collect_desktop_occluder_rects(screen_w, screen_h));
     }
@@ -1189,6 +1191,23 @@ fn main() {
                             cfg.lockscreen_clock = st;
                             lockscreen.clock_style = st;
                             let _ = save_config_atomic(&cfg_path, &cfg);
+                        }
+                        CustomizeAction::SetLanguage(lang) => {
+                            cfg.language = lang;
+                            notch.lang = lang;
+                            widgets.lang = lang;
+                            let _ = save_config_atomic(&cfg_path, &cfg);
+                            notifications.push_toast(
+                                Toast::system(
+                                    tr(lang, "Bahasa Sistem", "System Language"),
+                                    tr(
+                                        lang,
+                                        "Berhasil diubah ke Bahasa Indonesia.",
+                                        "Switched to English.",
+                                    ),
+                                ),
+                                fullscreen_game_now,
+                            );
                         }
                         CustomizeAction::SetDockOpacity(op) => {
                             dock.dock_opacity = op;

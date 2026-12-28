@@ -22,7 +22,8 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::GetCurrentProcess;
 
 use crate::config::{
-    AppConfig, FontMode, IconVariant, LockClockStyle, COLOR_NOTHING_RED, COLOR_WHATSAPP_GREEN,
+    tr, AppConfig, FontMode, IconVariant, Language, LockClockStyle, COLOR_NOTHING_RED,
+    COLOR_WHATSAPP_GREEN,
 };
 use crate::gpu::{hex_color, FontPalette, FONT_MONO, FONT_NDOT, FONT_SANS};
 use crate::motion::Spring1D;
@@ -88,6 +89,7 @@ pub enum CustomizeAction {
     SetIconVariant(IconVariant),
     SetFontMode(FontMode),
     SetLockClockStyle(LockClockStyle),
+    SetLanguage(Language),
     SetDockOpacity(f32),
     ApplyAtlasTweaks,
     RestoreWindowsDefaults,
@@ -105,6 +107,14 @@ const SIDEBAR_ITEMS: [&str; 5] = [
     "Optimizer Atlas",
 ];
 
+const SIDEBAR_ITEMS_EN: [&str; 5] = [
+    "Profile & RAM",
+    "Style & Icons",
+    "Dock & Glass",
+    "Font & Lockscreen",
+    "Atlas Optimizer",
+];
+
 const RAM_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
@@ -115,6 +125,7 @@ pub struct CustomizeStudio {
     pub icon_variant: IconVariant,
     pub font_mode: FontMode,
     pub lock_clock_style: LockClockStyle,
+    pub lang: Language,
     pub dock_opacity: f32,
     pub status_line: String,
     pub dragging_opacity: bool,
@@ -141,6 +152,7 @@ impl CustomizeStudio {
             icon_variant: cfg.icon_variant,
             font_mode: cfg.font_mode,
             lock_clock_style: cfg.lockscreen_clock,
+            lang: cfg.language,
             dock_opacity: cfg.dock_opacity,
             status_line: "Siap — perubahan langsung aktif & tersimpan otomatis.".to_string(),
             dragging_opacity: false,
@@ -268,6 +280,10 @@ impl CustomizeStudio {
         if x >= px + pw - 48.0 && y <= py + 44.0 {
             return Some(1); // close
         }
+        // Header ID / EN language toggle pill
+        if x >= px + pw - 122.0 && x <= px + pw - 50.0 && y >= py + 12.0 && y <= py + 36.0 {
+            return Some(73);
+        }
         // Sidebar items (0..5 -> zone 10..14) + Widget quick actions (zone 70..71)
         if x >= px + 14.0 && x <= px + 182.0 {
             for i in 0..SIDEBAR_ITEMS.len() {
@@ -354,6 +370,22 @@ impl CustomizeStudio {
         if x >= px + pw - 48.0 && y <= py + 44.0 {
             self.close();
             return CustomizeAction::None;
+        }
+        // Header ID / EN language toggle pill
+        if x >= px + pw - 122.0 && x <= px + pw - 50.0 && y >= py + 12.0 && y <= py + 36.0 {
+            let next = if x < px + pw - 86.0 {
+                Language::Id
+            } else {
+                Language::En
+            };
+            self.lang = next;
+            self.status_line = tr(
+                next,
+                "Bahasa diubah ke Bahasa Indonesia.",
+                "Language switched to English.",
+            )
+            .to_string();
+            return CustomizeAction::SetLanguage(next);
         }
         // Title bar drag handle (like a standard Windows window)
         if y <= py + 48.0 {
@@ -576,6 +608,70 @@ impl CustomizeStudio {
             };
             dc.FillRoundedRectangle(&grip, if self.dragging_window { &red } else { &dim });
 
+            // Compact ID / EN language segmented toggle pill in header bar
+            let lang_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: px + pw - 122.0,
+                    top: py + 12.0,
+                    right: px + pw - 50.0,
+                    bottom: py + 36.0,
+                },
+                radiusX: 12.0,
+                radiusY: 12.0,
+            };
+            dc.FillRoundedRectangle(&lang_rr, &card);
+            dc.DrawRoundedRectangle(
+                &lang_rr,
+                if self.hovered_zone == Some(73) { &hover_border } else { &border },
+                1.0,
+                None,
+            );
+            let active_left = self.lang == Language::Id;
+            let active_pill = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: if active_left { px + pw - 120.0 } else { px + pw - 85.0 },
+                    top: py + 14.0,
+                    right: if active_left { px + pw - 87.0 } else { px + pw - 52.0 },
+                    bottom: py + 34.0,
+                },
+                radiusX: 10.0,
+                radiusY: 10.0,
+            };
+            dc.FillRoundedRectangle(&active_pill, &white);
+            if let Ok(lfmt) = fonts.format(FONT_MONO, 9.0, true, true) {
+                let _ = lfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                let id_u: Vec<u16> = "ID".encode_utf16().collect();
+                let en_u: Vec<u16> = "EN".encode_utf16().collect();
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &id_u,
+                    &lfmt,
+                    &D2D_RECT_F {
+                        left: px + pw - 122.0,
+                        top: py + 12.0,
+                        right: px + pw - 86.0,
+                        bottom: py + 36.0,
+                    },
+                    if active_left { &black } else { &muted },
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &en_u,
+                    &lfmt,
+                    &D2D_RECT_F {
+                        left: px + pw - 86.0,
+                        top: py + 12.0,
+                        right: px + pw - 50.0,
+                        bottom: py + 36.0,
+                    },
+                    if !active_left { &black } else { &muted },
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+
             // Circular Close button
             let close_cx = px + pw - 24.0;
             let close_cy = py + 24.0;
@@ -611,7 +707,7 @@ impl CustomizeStudio {
 
             let disp_font = FontPalette::display_font(self.font_mode);
             if let Ok(sfmt) = fonts.format(disp_font, 24.0, false, false) {
-                let h: Vec<u16> = "Setelan".encode_utf16().collect();
+                let h: Vec<u16> = tr(self.lang, "Setelan", "Settings").encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(
                     dc,
                     &h,
@@ -631,7 +727,11 @@ impl CustomizeStudio {
             // Interactive Sidebar Tabs
             if let Ok(bfmt) = fonts.format(FONT_SANS, 11.5, true, false) {
                 let _ = bfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                for (i, item) in SIDEBAR_ITEMS.iter().enumerate() {
+                let items = match self.lang {
+                    Language::Id => &SIDEBAR_ITEMS,
+                    Language::En => &SIDEBAR_ITEMS_EN,
+                };
+                for (i, item) in items.iter().enumerate() {
                     let iy = py + 108.0 + i as f32 * 40.0;
                     let active = self.active_section == i;
                     let hovered = self.hovered_zone == Some(10 + i as u8);
@@ -717,7 +817,9 @@ impl CustomizeStudio {
                 None,
             );
             if let Ok(wfmt) = fonts.format(FONT_MONO, 9.5, true, true) {
-                let add_u16: Vec<u16> = "+ TAMBAH WIDGET".encode_utf16().collect();
+                let add_u16: Vec<u16> = tr(self.lang, "+ TAMBAH WIDGET", "+ ADD WIDGET")
+                    .encode_utf16()
+                    .collect();
                 ID2D1RenderTarget::DrawText(
                     dc,
                     &add_u16,
@@ -728,9 +830,9 @@ impl CustomizeStudio {
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
                 let tog_lbl = if self.widgets_enabled {
-                    "WIDGET: AKTIF"
+                    tr(self.lang, "WIDGET: AKTIF", "WIDGETS: ON")
                 } else {
-                    "WIDGET: MATI"
+                    tr(self.lang, "WIDGET: MATI", "WIDGETS: OFF")
                 };
                 let tog_u16: Vec<u16> = tog_lbl.encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(

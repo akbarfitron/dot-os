@@ -5,6 +5,18 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.1.4 — 28 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.1.4.exe`
+
+### Fitur Baru
+- **Dukungan Bahasa Indonesia / English (`ID | EN`):**
+  - Menambahkan tombol saklar bahasa **`ID | EN`** di bar header **Setelan (Customize Studio)** (sebelah kiri tombol `×`, selalu bisa diakses dari tab mana pun).
+  - Pilihan bahasa disimpan otomatis di `config.json` (`language: "Id" | "En"`) dan langsung diterapkan ke **Setelan**, **Notch (Musik/Audio/Timer/Tangkap)**, dan **Widget Picker (25 widget + 5 kategori)** tanpa restart.
+- **Aset Logo Resmi `DOTS.OS` (Horizontal & Stacked):**
+  - Menambahkan varian putih + asli (hitam) ke `assets/logo/` dengan titik merah asli (`#D51820` / `RGB(213, 24, 32)`) dipertahankan 100% utuh, dan ikut dikemas ke dalam installer.
+
+---
+
 ## v1.1.3 — 28 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.1.3.exe`
 
