@@ -25,8 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PeekMessageW,
     SetForegroundWindow, SetProcessDPIAware, SetWindowPos, ShowWindow, TranslateMessage,
-    GWL_EXSTYLE, HWND_TOP, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_QUIT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
@@ -350,6 +350,27 @@ fn resolve_hideable_target_hwnd(fg_now: isize, last_external_fg_hwnd: isize) -> 
         .unwrap_or(0)
 }
 
+/// Dock click behavior matching macOS / Windows Taskbar:
+/// - If the target window is already the active foreground window (and not minimized), minimize it.
+/// - Otherwise restore (if minimized) and reliably raise it to the very top of the Z-order.
+fn toggle_dock_window(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        if fg == hwnd && !IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            return;
+        }
+    }
+    restore_foreground(hwnd_raw);
+}
+
 fn restore_foreground(hwnd_raw: isize) {
     if hwnd_raw == 0 {
         return;
@@ -367,7 +388,7 @@ fn restore_foreground(hwnd_raw: isize) {
         }
 
         // Standard Win32 shell switcher sequence so a WS_EX_NOACTIVATE overlay can reliably
-        // raise & focus minimized or background windows across foreground lock.
+        // raise & focus minimized or background windows across foreground lock AND Z-order.
         let cur_tid = GetCurrentThreadId();
         let fg = GetForegroundWindow();
         let fg_tid = if !fg.0.is_null() {
@@ -382,16 +403,13 @@ fn restore_foreground(hwnd_raw: isize) {
         let attached_target = target_tid != 0 && target_tid != cur_tid && target_tid != fg_tid
             && AttachThreadInput(cur_tid, target_tid, true).as_bool();
 
+        // Brief TOPMOST -> NOTOPMOST promotion forces DWM to place `hwnd` at #1 Z-order
+        // above all other normal windows even when called from a non-foreground overlay.
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, flags);
         let _ = BringWindowToTop(hwnd);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOP,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-        );
         let _ = SetForegroundWindow(hwnd);
 
         if attached_target {
@@ -1577,7 +1595,7 @@ fn main() {
                                     &mut widgets,
                                     &mut notifications,
                                 );
-                                restore_foreground(hwnd_raw);
+                                toggle_dock_window(hwnd_raw);
                             }
                             _ => {
                                 // Clean outside-click dismissal of all open popovers & native apps,
