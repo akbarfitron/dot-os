@@ -21,10 +21,6 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LSHIFT,
-    VK_LWIN, VK_S,
-};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, HWND_BROADCAST, SW_SHOWNORMAL};
 
@@ -736,7 +732,7 @@ impl ExtraWidgetState {
             0 => unsafe {
                 let _ = LockWorkStation();
             },
-            1 => trigger_snip_shortcut(),
+            1 => launch_quick_target("SnippingTool.exe"),
             2 => unsafe {
                 let _ = PostMessageW(
                     HWND_BROADCAST,
@@ -2049,35 +2045,17 @@ fn read_clipboard_text() -> Option<String> {
     }
 }
 
-fn trigger_snip_shortcut() {
-    let mk = |vk: VIRTUAL_KEY, up: bool| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
-                ..Default::default()
-            },
-        },
-    };
-    let inputs = [
-        mk(VK_LWIN, false),
-        mk(VK_LSHIFT, false),
-        mk(VK_S, false),
-        mk(VK_S, true),
-        mk(VK_LSHIFT, true),
-        mk(VK_LWIN, true),
-    ];
-    unsafe {
-        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-    }
-}
-
 fn launch_quick_target(target: &str) {
     let verb = HSTRING::from("open");
     let file = HSTRING::from(target);
-    unsafe {
-        let _ = ShellExecuteW(HWND::default(), &verb, &file, None, None, SW_SHOWNORMAL);
+    let res = unsafe {
+        ShellExecuteW(HWND::default(), &verb, &file, None, None, SW_SHOWNORMAL)
+    };
+    if (res.0 as usize) <= 32 && target.eq_ignore_ascii_case("SnippingTool.exe") {
+        let fb = HSTRING::from("ms-screensketch:");
+        unsafe {
+            let _ = ShellExecuteW(HWND::default(), &verb, &fb, None, None, SW_SHOWNORMAL);
+        }
     }
 }
 

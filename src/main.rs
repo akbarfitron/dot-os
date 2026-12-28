@@ -252,7 +252,21 @@ fn launch_target(target: &str) -> bool {
     if (res.0 as usize) > 32 {
         return true;
     }
-    // Safe fallback for browser targets if specific browser exe isn't installed.
+    // Safe fallback for Snipping Tool (full editor window) & browser targets.
+    if trimmed.eq_ignore_ascii_case("SnippingTool.exe") {
+        let fb = HSTRING::from("ms-screensketch:");
+        let res2 = unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                PCWSTR(op.as_ptr()),
+                PCWSTR(fb.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        return (res2.0 as usize) > 32;
+    }
     if trimmed.eq_ignore_ascii_case("brave.exe") || trimmed.eq_ignore_ascii_case("chrome.exe") {
         let fb = HSTRING::from("msedge.exe");
         let res2 = unsafe {
@@ -1363,7 +1377,7 @@ fn main() {
                         }
                         NotchAction::TakeScreenshot => {
                             notch.close();
-                            let _ = launch_target("ms-screenclip:");
+                            let _ = launch_target("SnippingTool.exe");
                         }
                         NotchAction::StartScreenRecord => {
                             notch.close();

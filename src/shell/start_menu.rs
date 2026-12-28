@@ -72,7 +72,7 @@ const CATEGORIES: [(&str, [(&str, &str, &str); 4]); 8] = [
         [
             ("calculator", "Kalkulator", "calc.exe"),
             ("settings", "Setelan", "ms-settings:"),
-            ("snipping_tool", "Snipping Tool", "ms-screenclip:"),
+            ("snipping_tool", "Snipping Tool", "SnippingTool.exe"),
             ("archive_7zip", "7-Zip", "7zFM.exe"),
         ],
     ),

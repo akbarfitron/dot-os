@@ -226,7 +226,7 @@ impl SpotlightOverlay {
             ("nothing-notes", "Notepad · Notes (Nothing Notes)", "notes.svg", "notepad.exe"),
             ("nothing-calendar", "Calendar · Kalender Nothing", "calendar.svg", "nothing:calendar"),
             ("nothing-customize", "Customize Nothing · Tema", "settings.svg", "nothing:customize"),
-            ("snipping-tool", "Snipping Tool · Screenshot", "snipping_tool.svg", "ms-screenclip:"),
+            ("snipping-tool", "Snipping Tool · Screenshot", "snipping_tool.svg", "SnippingTool.exe"),
             ("windows-settings", "Windows Settings · Pengaturan", "settings.svg", "ms-settings:"),
             ("microsoft-store", "Microsoft Store", "microsoft_store.svg", "ms-windows-store:"),
             ("photos", "Photos · Galeri Foto", "gallery.svg", "ms-photos:"),

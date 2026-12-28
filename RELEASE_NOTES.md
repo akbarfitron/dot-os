@@ -5,6 +5,16 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.1.3 — 28 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.1.3.exe`
+
+### Perbaikan
+- **Snipping Tool Membuka Jendela Editor Bawaan Windows Penuh:**
+  - Mengubah target peluncuran Snipping Tool di **Spotlight**, **Start Menu**, **Notch (Tab Tangkap Layar)**, dan **Widget Quick Actions** dari `ms-screenclip:` / `Win+Shift+S` (yang hanya membuka bar potong cepat tanpa editor) menjadi **`SnippingTool.exe`** (dengan fallback otomatis `ms-screensketch:`).
+  - Hasil tangkapan layar kini langsung terbuka di jendela aplikasi Snipping Tool bawaan Windows sehingga bisa langsung dicoret-coret / anotasi / crop.
+
+---
+
 ## v1.1.2 — 28 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.1.2.exe`
 
