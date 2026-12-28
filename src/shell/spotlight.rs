@@ -964,16 +964,6 @@ impl SpotlightOverlay {
                         &white_brush,
                         mx + 74.0,
                         ry + 4.0,
-                        mx + modal_w - 164.0,
-                        ry + row_h - 4.0,
-                    );
-                    draw_text(
-                        dc,
-                        &app.target,
-                        &sub_fmt,
-                        &muted_brush,
-                        mx + modal_w - 160.0,
-                        ry + 4.0,
                         mx + modal_w - 34.0,
                         ry + row_h - 4.0,
                     );
