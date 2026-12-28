@@ -17,7 +17,7 @@ namespace NothingDesktopOSSetup
     {
         public const string AppName = "Nothing Desktop OS";
         public const string AppExe = "nothing-os.exe";
-        public const string AppVersion = "1.1.6";
+        public const string AppVersion = "1.1.7";
         public const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\NothingDesktopOS";
         public const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
 

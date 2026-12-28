@@ -81,14 +81,9 @@ pub fn classify_alt_tab_key(
     ctrl: bool,
     alt: bool,
     shift: bool,
-    game_passthrough: bool,
+    _game_passthrough: bool,
     alt_tab_active: &mut bool,
 ) -> Option<(HotkeyEvent, bool)> {
-    if game_passthrough {
-        *alt_tab_active = false;
-        return None;
-    }
-
     if is_down && vk == VK_TAB.0 as u32 && alt && !ctrl {
         *alt_tab_active = true;
         let ev = if shift {
@@ -656,12 +651,13 @@ mod tests {
     #[test]
     fn alt_tab_state_machine_and_game_passthrough() {
         let mut active = false;
-        // Fullscreen game passes Alt+Tab straight through natively.
+        // Fullscreen games now also open our custom DOTS.OS Alt+Tab switcher.
         assert_eq!(
             classify_alt_tab_key(VK_TAB.0 as u32, true, false, false, true, false, true, &mut active),
-            None
+            Some((HotkeyEvent::AltTabNext, true))
         );
-        assert!(!active);
+        assert!(active);
+        active = false;
 
         // Desktop Alt+Tab opens and steps forward.
         assert_eq!(

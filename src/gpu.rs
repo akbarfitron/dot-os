@@ -104,6 +104,13 @@ pub fn tint_svg_markup(svg: &str, hex_rgb: &str) -> String {
         out.replace_range(start..start + end_rel + 8, "");
     }
 
+    // Strip Phosphor Fill's invisible bounding rect `<rect width="256" height="256" fill="none"/>`
+    // so solid-fill `<path>` elements tint cleanly in Direct2D.
+    if out.contains("width=\"256\"") && out.contains("height=\"256\"") && out.contains("fill=\"none\"") {
+        out = out.replace(r#"<rect width="256" height="256" fill="none"/>"#, "");
+        out = out.replace(r#"<rect width="256" height="256" fill="none" />"#, "");
+    }
+
     let stroke_dq = format!("stroke=\"{hex_rgb}\"");
     let stroke_sq = format!("stroke='{hex_rgb}'");
     let fill_dq = format!("fill=\"{hex_rgb}\"");

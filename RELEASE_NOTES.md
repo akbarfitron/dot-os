@@ -5,6 +5,18 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.1.7 — 28 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.1.7.exe`
+
+### Fitur Baru & Perbaikan
+- **102 Ikon Aplikasi & Sistem Gaya *Solid Fill* Asli:**
+  - Mengganti ikon outline di `assets/icons/` dengan **ikon solid fill asli** dari **Simple Icons** + **Phosphor Fill** (termasuk **FigCraft** versi bunglon/gecko, **ChatGPT/OpenAI**, **LinkedIn**, **Xbox**, **Adobe Creative Cloud**, **Monitor**, dan **Columns 3**).
+  - Menambahkan pembersih bounding-rect transparan `256×256` di `tint_svg_markup` agar Direct2D mewarnai semua ikon Phosphor Fill dengan tajam.
+- **Alt+Tab DOTS.OS Aktif Saat Main Game:**
+  - Memperbaiki bug di `classify_alt_tab_key` (`src/input.rs`) yang sebelumnya meneruskan `Alt+Tab` ke switcher bawaan Windows saat `game_passthrough` aktif. Sekarang **`Alt+Tab` membuka switcher DOTS.OS** di atas game borderless/windowed-fullscreen.
+
+---
+
 ## v1.1.6 — 28 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.1.6.exe`
 
