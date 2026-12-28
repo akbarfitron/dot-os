@@ -30,9 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEWHEEL, WM_QUIT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
-use nothing_os::apps::{
-    FileManagerAction, NothingCalculator, NothingFileManager, NothingNotes,
-};
+use nothing_os::apps::{NothingCalculator, NothingNotes};
 use nothing_os::config::{
     default_config_path, load_config_from, save_config_atomic, AppConfig,
 };
@@ -265,7 +263,6 @@ fn launch_target(target: &str) -> bool {
 
 fn launch_or_open_native(
     target: &str,
-    files_app: &mut NothingFileManager,
     calc_app: &mut NothingCalculator,
     notes_app: &mut NothingNotes,
     notifications: &mut NotificationEngine,
@@ -273,15 +270,11 @@ fn launch_or_open_native(
 ) {
     let lower = target.trim().to_lowercase();
     if lower == "explorer.exe" || lower == "files" {
-        calc_app.close();
-        notes_app.close();
-        files_app.open_panel();
+        let _ = launch_target("explorer.exe");
     } else if lower == "calc.exe" || lower == "calculator" {
-        files_app.close();
         notes_app.close();
         calc_app.open_panel();
     } else if lower == "notepad.exe" || lower == "notes" {
-        files_app.close();
         calc_app.close();
         notes_app.open_panel();
     } else if !launch_target(target) {
@@ -674,7 +667,6 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
     let mut customize = CustomizeStudio::new(screen_w, screen_h, cfg);
     let mut hidden_apps = HiddenAppsOverlay::new(screen_w);
     let mut alt_tab = AltTabSwitcher::new(screen_w, screen_h);
-    let mut files_app = NothingFileManager::new(screen_w, screen_h);
     let mut calc_app = NothingCalculator::new(screen_w, screen_h);
     let mut notes_app = NothingNotes::new(screen_w, screen_h);
     let mut notifications = NotificationEngine::new(cfg.game_mode_whitelist.clone());
@@ -689,7 +681,6 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
     start_menu.toggle();
     customize.open_panel();
     hidden_apps.toggle();
-    files_app.open_panel();
     calc_app.open_panel();
     notes_app.open_panel();
     notifications.push_toast(Toast::whatsapp("Smoke", "Checking render path"), false);
@@ -735,7 +726,6 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
         volume_osd.step(dt);
         widgets.step(dt);
         alt_tab.step(dt);
-        files_app.step(dt);
         calc_app.step(dt);
         notes_app.step(dt);
         notifications.step(dt);
@@ -754,7 +744,6 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
                 tray_apps.render(dc, &gpu.fonts, &svgs);
                 start_menu.render(dc, &gpu.fonts, &svgs);
                 customize.render(dc, &gpu.fonts);
-                files_app.render(dc, &gpu.fonts, &svgs);
                 calc_app.render(dc, &gpu.fonts);
                 notes_app.render(dc, &gpu.fonts);
                 alt_tab.render(dc, &gpu.fonts, &svgs, &thumbs);
@@ -844,8 +833,6 @@ fn main() {
     customize.widgets_enabled = widgets.enabled;
     let thumbs = WindowThumbnailCache::new();
     let mut alt_tab = AltTabSwitcher::new(screen_w, screen_h);
-    let mut files_app = NothingFileManager::new(screen_w, screen_h);
-    files_app.set_font_mode(cfg.font_mode);
     let mut calc_app = NothingCalculator::new(screen_w, screen_h);
     let mut notes_app = NothingNotes::new(screen_w, screen_h);
     notes_app.set_font_mode(cfg.font_mode);
@@ -988,8 +975,7 @@ fn main() {
                     }
                 }
                 if !fullscreen_game_now && !lockscreen.locked && !alt_tab.open {
-                    let covered_by_panel = (files_app.open && point_in_rect(x, y, files_app.panel_rect()))
-                        || (calc_app.open && point_in_rect(x, y, calc_app.panel_rect()))
+                    let covered_by_panel = (calc_app.open && point_in_rect(x, y, calc_app.panel_rect()))
                         || (notes_app.open && point_in_rect(x, y, notes_app.panel_rect()))
                         || (spotlight.open && point_in_rect(x, y, spotlight.modal_rect(screen_w, screen_h)))
                         || (control_center.open && point_in_rect(x, y, control_center.panel_rect()))
@@ -1018,9 +1004,6 @@ fn main() {
                     if tray_apps.scroll(step as i32) {
                         dirty = true;
                     }
-                } else if files_app.open {
-                    files_app.scroll(step);
-                    dirty = true;
                 } else if notes_app.open {
                     notes_app.scroll(step);
                     dirty = true;
@@ -1051,7 +1034,6 @@ fn main() {
                                 &mut widgets,
                                 &mut notifications,
                             );
-                            files_app.close();
                             calc_app.close();
                             notes_app.open_panel();
                         }
@@ -1063,26 +1045,6 @@ fn main() {
                 } else if alt_tab.open {
                     let _ = alt_tab.hit_test_click(x, y);
                     kbd_hook.set_alt_tab_active(alt_tab.open);
-                } else if files_app.open && point_in_rect(x, y, files_app.panel_rect()) {
-                    match files_app.hit_test_click(x, y) {
-                        FileManagerAction::OpenExternal(path) => {
-                            if !launch_target(&path) {
-                                notifications.push_toast(
-                                    Toast::system("Gagal Membuka Berkas", &path),
-                                    fullscreen_game_now,
-                                );
-                            }
-                        }
-                        FileManagerAction::CopyPath(path) => {
-                            if copy_text_to_clipboard(&path) {
-                                notifications.push_toast(
-                                    Toast::system("Lokasi Path Disalin", &path),
-                                    fullscreen_game_now,
-                                );
-                            }
-                        }
-                        FileManagerAction::None => {}
-                    }
                 } else if calc_app.open && point_in_rect(x, y, calc_app.panel_rect()) {
                     let _ = calc_app.hit_test_click(x, y);
                 } else if notes_app.open && point_in_rect(x, y, notes_app.panel_rect()) {
@@ -1095,7 +1057,6 @@ fn main() {
                             spotlight.close();
                             launch_or_open_native(
                                 &target,
-                                &mut files_app,
                                 &mut calc_app,
                                 &mut notes_app,
                                 &mut notifications,
@@ -1122,7 +1083,6 @@ fn main() {
                         CustomizeAction::SetFontMode(fm) => {
                             cfg.font_mode = fm;
                             notch.set_font_mode(fm);
-                            files_app.set_font_mode(fm);
                             notes_app.set_font_mode(fm);
                             let _ = save_config_atomic(&cfg_path, &cfg);
                         }
@@ -1209,7 +1169,6 @@ fn main() {
                             } else {
                                 launch_or_open_native(
                                     &target,
-                                    &mut files_app,
                                     &mut calc_app,
                                     &mut notes_app,
                                     &mut notifications,
@@ -1598,7 +1557,6 @@ fn main() {
                                 } else {
                                     launch_or_open_native(
                                         &target,
-                                        &mut files_app,
                                         &mut calc_app,
                                         &mut notes_app,
                                         &mut notifications,
@@ -1636,7 +1594,6 @@ fn main() {
                                     &mut widgets,
                                     &mut notifications,
                                 );
-                                files_app.close();
                                 calc_app.close();
                                 notes_app.close();
                                 if !fullscreen_game_now {
@@ -1863,8 +1820,6 @@ fn main() {
                         notes_app.type_char(ch);
                     } else if calc_app.open {
                         calc_app.type_char(ch);
-                    } else if files_app.open {
-                        files_app.type_char(ch);
                     } else if lockscreen.locked {
                         lockscreen.trigger_unlock();
                     }
@@ -1878,8 +1833,6 @@ fn main() {
                         notes_app.backspace();
                     } else if calc_app.open {
                         calc_app.press_key("⌫");
-                    } else if files_app.open {
-                        files_app.backspace();
                     }
                 }
                 HotkeyEvent::KeyDelete => {
@@ -1950,15 +1903,11 @@ fn main() {
                 HotkeyEvent::KeyUp => {
                     if spotlight.open {
                         spotlight.select_prev();
-                    } else if files_app.open {
-                        files_app.select_prev();
                     }
                 }
                 HotkeyEvent::KeyDown => {
                     if spotlight.open {
                         spotlight.select_next();
-                    } else if files_app.open {
-                        files_app.select_next();
                     }
                 }
                 HotkeyEvent::KeyLeft => {
@@ -2010,7 +1959,6 @@ fn main() {
                             } else {
                                 launch_or_open_native(
                                     &target,
-                                    &mut files_app,
                                     &mut calc_app,
                                     &mut notes_app,
                                     &mut notifications,
@@ -2024,16 +1972,6 @@ fn main() {
                         notes_app.newline();
                     } else if calc_app.open {
                         calc_app.press_key("=");
-                    } else if files_app.open {
-                        match files_app.activate_selected() {
-                            FileManagerAction::OpenExternal(path) => {
-                                let _ = launch_target(&path);
-                            }
-                            FileManagerAction::CopyPath(path) => {
-                                let _ = copy_text_to_clipboard(&path);
-                            }
-                            FileManagerAction::None => {}
-                        }
                     } else if lockscreen.locked {
                         lockscreen.trigger_unlock();
                     }
@@ -2047,8 +1985,6 @@ fn main() {
                         notifications.close_drawer();
                     } else if spotlight.open {
                         spotlight.close();
-                    } else if files_app.open {
-                        files_app.handle_escape();
                     } else if calc_app.open {
                         calc_app.close();
                     } else if notes_app.open {
@@ -2128,7 +2064,6 @@ fn main() {
                 tray_apps.set_screen_size(screen_w);
                 volume_osd.set_screen_size(screen_w, screen_h);
                 widgets.set_screen_size(screen_w, screen_h);
-                files_app.set_screen_size(screen_w, screen_h);
                 calc_app.set_screen_size(screen_w, screen_h);
                 notes_app.set_screen_size(screen_w, screen_h);
                 dirty = true;
@@ -2202,7 +2137,6 @@ fn main() {
             widgets.step(dt);
         }
         alt_tab.step(dt);
-        files_app.step(dt);
         calc_app.step(dt);
         notes_app.step(dt);
         notifications.step(dt);
@@ -2236,9 +2170,6 @@ fn main() {
                     dirty = true;
                 }
                 if alt_tab.open && alt_tab.on_mouse_move(cx, cy) {
-                    dirty = true;
-                }
-                if files_app.open && files_app.on_mouse_move(cx, cy) {
                     dirty = true;
                 }
                 if calc_app.open && calc_app.on_mouse_move(cx, cy) {
@@ -2315,8 +2246,7 @@ fn main() {
                     }
                 }
                 if !fullscreen_game && !lockscreen.locked && !alt_tab.open {
-                    let covered_by_panel = (files_app.open && point_in_rect(cx, cy, files_app.panel_rect()))
-                        || (calc_app.open && point_in_rect(cx, cy, calc_app.panel_rect()))
+                    let covered_by_panel = (calc_app.open && point_in_rect(cx, cy, calc_app.panel_rect()))
                         || (notes_app.open && point_in_rect(cx, cy, notes_app.panel_rect()))
                         || (spotlight.open && point_in_rect(cx, cy, spotlight.modal_rect(screen_w, screen_h)))
                         || (control_center.open && point_in_rect(cx, cy, control_center.panel_rect()))
@@ -2362,8 +2292,7 @@ fn main() {
                     tray_apps.open && point_in_rect(cx, cy, tray_apps.panel_rect());
                 let over_drawer = notifications.drawer_open
                     && point_in_rect(cx, cy, notifications.drawer_rect(screen_w));
-                let over_native_or_modal = (files_app.open && point_in_rect(cx, cy, files_app.panel_rect()))
-                    || (calc_app.open && point_in_rect(cx, cy, calc_app.panel_rect()))
+                let over_native_or_modal = (calc_app.open && point_in_rect(cx, cy, calc_app.panel_rect()))
                     || (notes_app.open && point_in_rect(cx, cy, notes_app.panel_rect()))
                     || (spotlight.open && point_in_rect(cx, cy, spotlight.modal_rect(screen_w, screen_h)));
                 let over_any_panel = over_menubar
@@ -2397,7 +2326,6 @@ fn main() {
 
         let interactive = lockscreen.locked
             || alt_tab.open
-            || files_app.open
             || calc_app.open
             || notes_app.open
             || spotlight.open
@@ -2417,7 +2345,6 @@ fn main() {
             || spotlight.open
             || notes_app.open
             || calc_app.open
-            || files_app.open
             || lockscreen.locked;
         let any_popover_open = start_menu.open
             || customize.open
@@ -2448,7 +2375,6 @@ fn main() {
             || volume_osd.is_active()
             || (!fullscreen_game && widgets.is_animating())
             || !alt_tab.anim.is_settled()
-            || !files_app.anim.is_settled()
             || calc_app.is_animating()
             || notes_app.is_animating()
             || notifications.is_animating()
@@ -2489,7 +2415,7 @@ fn main() {
             dirty = true;
             last_hidden_count = hidden_count;
         }
-        if thumbs.poll_ready() || files_app.poll_thumbnails() || widgets.take_dirty() {
+        if thumbs.poll_ready() || widgets.take_dirty() {
             dirty = true;
         }
         if is_animating || was_animating {
@@ -2523,7 +2449,6 @@ fn main() {
                 control_center.render(dc, &gpu.fonts, &svgs);
                 start_menu.render(dc, &gpu.fonts, &svgs);
                 customize.render(dc, &gpu.fonts);
-                files_app.render(dc, &gpu.fonts, &svgs);
                 calc_app.render(dc, &gpu.fonts);
                 notes_app.render(dc, &gpu.fonts);
                 alt_tab.render(dc, &gpu.fonts, &svgs, &thumbs);

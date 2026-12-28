@@ -59,7 +59,7 @@ namespace NothingDesktopOSSetup
             {
                 try
                 {
-                    InstallerEngine.RunInstall(installDir, true, false, false, null);
+                    InstallerEngine.RunInstall(installDir, true, true, false, null);
                 }
                 catch (Exception ex)
                 {
@@ -403,7 +403,7 @@ namespace NothingDesktopOSSetup
         private SetupState state = SetupState.Setup;
         private string installDir;
         private bool optDesktop = true;
-        private bool optStartup = false;
+        private bool optStartup = true;
         private bool optLaunch = true;
         private int progressPct = 0;
         private string progressHead = "MENYIAPKAN BERKAS...";

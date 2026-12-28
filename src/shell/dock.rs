@@ -337,7 +337,7 @@ impl DarkGlassDock {
                 let target_l = item.app.target.trim().to_lowercase();
                 let is_native = matches!(
                     target_l.as_str(),
-                    "explorer.exe" | "files" | "calc.exe" | "calculator" | "notepad.exe" | "notes"
+                    "calc.exe" | "calculator" | "notepad.exe" | "notes"
                 ) || target_l.starts_with("nothing:");
                 if item.running && item.running_hwnd != 0 && !is_native {
                     return DockAction::FocusWindow(item.running_hwnd);

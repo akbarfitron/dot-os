@@ -221,7 +221,7 @@ impl SpotlightOverlay {
         // 1) Built-in Nothing OS native apps + essential Windows 11 UWP/System apps
         //    (so Snipping Tool, Calculator, Calendar, Notes, Store, Photos, Settings, etc. are ALWAYS searchable!)
         let builtins: &[(&str, &str, &str, &str)] = &[
-            ("nothing-files", "File Explorer (Nothing Files)", "files.svg", "explorer.exe"),
+            ("windows-explorer", "File Explorer", "files.svg", "explorer.exe"),
             ("nothing-calc", "Calculator · Kalkulator (N-Calc)", "calculator.svg", "calc.exe"),
             ("nothing-notes", "Notepad · Notes (Nothing Notes)", "notes.svg", "notepad.exe"),
             ("nothing-calendar", "Calendar · Kalender Nothing", "calendar.svg", "nothing:calendar"),
