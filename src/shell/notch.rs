@@ -1,5 +1,13 @@
 //! Interactive Top Notch Popover (Page 11B: Musik LED Equalizer | Audio Output Switcher | Timer | Rekam).
 
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
+
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext5, ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -7,8 +15,9 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
     VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
@@ -75,12 +84,21 @@ fn send_media_key(vk: VIRTUAL_KEY) {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaNowPlaying {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+}
+
 pub struct NotchPopover {
     pub open: bool,
     pub tab: NotchTab,
     pub font_mode: FontMode,
     pub playing: bool,
+    pub track_title: String,
+    pub track_artist: String,
+    pub eq_phase: f32,
     pub timer_running: bool,
     pub timer_secs: f32,
     pub timer_preset_secs: f32,
@@ -97,6 +115,7 @@ pub struct NotchPopover {
     pub pending_power: Option<PowerAction>,
     pub pending_power_secs: f32,
     pub anim: Spring1D,
+    media_rx: Option<Receiver<MediaNowPlaying>>,
     screen_w: u32,
 }
 
@@ -106,7 +125,10 @@ impl NotchPopover {
             open: false,
             tab: NotchTab::Audio,
             font_mode: FontMode::EditorialSerif,
-            playing: true,
+            playing: false,
+            track_title: "Tidak Ada Media".to_string(),
+            track_artist: "MEDIA WINDOWS".to_string(),
+            eq_phase: 0.0,
             timer_running: false,
             timer_secs: 25.0 * 60.0,
             timer_preset_secs: 25.0 * 60.0,
@@ -123,10 +145,46 @@ impl NotchPopover {
             pending_power: None,
             pending_power_secs: 0.0,
             anim: Spring1D::new(0.0),
+            media_rx: if cfg!(test) { None } else { Some(spawn_media_watcher()) },
             screen_w,
         };
         s.refresh_audio();
         s
+    }
+
+    /// Drains latest GSMTC media metadata from background watcher without blocking.
+    pub fn poll_media(&mut self) -> bool {
+        let mut latest = None;
+        if let Some(ref rx) = self.media_rx {
+            while let Ok(info) = rx.try_recv() {
+                latest = Some(info);
+            }
+        }
+        if let Some(info) = latest {
+            self.apply_media_state(info)
+        } else {
+            false
+        }
+    }
+
+    pub fn apply_media_state(&mut self, info: MediaNowPlaying) -> bool {
+        let next_title = if info.title.trim().is_empty() {
+            "Tidak Ada Media".to_string()
+        } else {
+            info.title
+        };
+        let next_artist = if info.artist.trim().is_empty() {
+            "MEDIA WINDOWS".to_string()
+        } else {
+            info.artist
+        };
+        let changed = self.track_title != next_title
+            || self.track_artist != next_artist
+            || self.playing != info.playing;
+        self.track_title = next_title;
+        self.track_artist = next_artist;
+        self.playing = info.playing;
+        changed
     }
 
     pub fn set_screen_size(&mut self, screen_w: u32) {
@@ -199,6 +257,9 @@ impl NotchPopover {
     pub fn step(&mut self, dt: f32) {
         self.anim.step(dt, 300.0, 28.0);
         if dt.is_finite() && dt > 0.0 {
+            if self.open && self.tab == NotchTab::Music && self.playing {
+                self.eq_phase = (self.eq_phase + dt * 5.5) % (std::f32::consts::TAU * 32.0);
+            }
             if self.timer_running {
                 self.timer_secs = (self.timer_secs - dt).max(0.0);
                 if self.timer_secs <= 0.0 {
@@ -241,21 +302,27 @@ impl NotchPopover {
         ]
     }
 
-    fn hit_test_power_row(&self, x: f32, y: f32) -> Option<PowerAction> {
+    pub fn power_button_rects(&self) -> [(PowerAction, (f32, f32, f32, f32)); 3] {
         let (px, py, pw, ph) = self.panel_rect();
-        let top = py + ph - 48.0;
-        let bottom = py + ph - 14.0;
-        if y < top || y > bottom || x < px + 22.0 || x > px + pw - 22.0 {
-            return None;
+        let sz = 28.0;
+        let gap = 8.0;
+        let top = py + ph - 44.0;
+        let right_edge = px + pw - 22.0;
+        let start_x = right_edge - (sz * 3.0 + gap * 2.0);
+        [
+            (PowerAction::Sleep, (start_x, top, sz, sz)),
+            (PowerAction::Restart, (start_x + sz + gap, top, sz, sz)),
+            (PowerAction::Shutdown, (start_x + (sz + gap) * 2.0, top, sz, sz)),
+        ]
+    }
+
+    fn hit_test_power_row(&self, x: f32, y: f32) -> Option<PowerAction> {
+        for (pa, (bx, by, bw, bh)) in self.power_button_rects() {
+            if x >= bx && x <= bx + bw && y >= by && y <= by + bh {
+                return Some(pa);
+            }
         }
-        let bw = (pw - 44.0 - 16.0) / 3.0;
-        let idx = ((x - (px + 22.0)) / (bw + 8.0)) as usize;
-        match idx {
-            0 => Some(PowerAction::Sleep),
-            1 => Some(PowerAction::Restart),
-            2 => Some(PowerAction::Shutdown),
-            _ => None,
-        }
+        None
     }
 
     fn apply_volume_x(&mut self, x: f32) -> u8 {
@@ -664,22 +731,32 @@ impl NotchPopover {
                 NotchTab::Music => {
                     let disp_font = FontPalette::display_font(self.font_mode);
                     if let Ok(sfmt) = fonts.format(disp_font, 22.0, false, false) {
-                        let s: Vec<u16> = "Media Sistem".encode_utf16().collect();
+                        let _ = sfmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                        let s: Vec<u16> = self.track_title.encode_utf16().collect();
                         ID2D1RenderTarget::DrawText(dc, &s, &sfmt, &D2D_RECT_F { left: px + 24.0, top: py + 66.0, right: px + pw - 24.0, bottom: py + 98.0 }, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
                     if let Ok(mfmt) = fonts.format(FONT_MONO, 10.5, true, false) {
-                        let sub_str = if self.playing {
-                            "KONTROL MEDIA WINDOWS  ·  DIPUTAR"
-                        } else {
-                            "KONTROL MEDIA WINDOWS  ·  DIJEDA"
-                        };
+                        let _ = mfmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                        let status = if self.playing { "DIPUTAR" } else { "DIJEDA" };
+                        let sub_str = format!("{}  ·  {}", self.track_artist.to_uppercase(), status);
                         let sub: Vec<u16> = sub_str.encode_utf16().collect();
                         ID2D1RenderTarget::DrawText(dc, &sub, &mfmt, &D2D_RECT_F { left: px + 24.0, top: py + 100.0, right: px + pw - 24.0, bottom: py + 118.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
+                    let active_col = if self.playing {
+                        ((self.eq_phase * 2.2) as usize) % 22
+                    } else {
+                        11
+                    };
                     for ci in 0..22 {
-                        let col_h = if self.playing { 2 + ((ci * 5 + 2) % 4) } else { 1 };
+                        let col_h = eq_column_height(ci, self.eq_phase, self.playing);
                         for ri in 0..col_h {
-                            let b = if ci == 12 { &red } else if ci < 12 { &white } else { &dim };
+                            let b = if ci == active_col {
+                                &red
+                            } else if self.playing {
+                                &white
+                            } else {
+                                &dim
+                            };
                             dc.FillEllipse(&D2D1_ELLIPSE {
                                 point: D2D_POINT_2F { x: px + 32.0 + ci as f32 * 20.0, y: py + 174.0 - ri as f32 * 11.0 },
                                 radiusX: 3.5,
@@ -829,8 +906,10 @@ impl NotchPopover {
                 }
             }
 
-            // Bottom Power Strip across ALL tabs: Icon-only Sleep · Restart · Power Off (2-click safe confirm)
-            let sep_y = py + ph - 58.0;
+            // Bottom Footer across ALL tabs:
+            // Left: subtle transparent build release label (or red 2-click confirm hint when armed)
+            // Right: 3 compact circular power buttons (Sleep · Restart · Shutdown)
+            let sep_y = py + ph - 54.0;
             dc.FillRectangle(
                 &D2D_RECT_F {
                     left: px + 22.0,
@@ -840,26 +919,51 @@ impl NotchPopover {
                 },
                 &dim,
             );
-            let p_top = py + ph - 48.0;
-            let p_bottom = py + ph - 14.0;
-            let pbw = (pw - 44.0 - 16.0) / 3.0;
-            let power_btns = [
-                (PowerAction::Sleep, "moon"),
-                (PowerAction::Restart, "rotate_cw"),
-                (PowerAction::Shutdown, "power"),
-            ];
-            let pfmt = fonts.format(FONT_MONO, 9.5, true, true).ok();
-            for (i, (pa, ico)) in power_btns.into_iter().enumerate() {
-                let bx = px + 22.0 + i as f32 * (pbw + 8.0);
+
+            let Ok(build_brush) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.30 * alpha), None) else { return };
+            if let Ok(bfmt) = fonts.format(FONT_MONO, 9.0, false, false) {
+                let _ = bfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                let _ = bfmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                let (footer_txt, is_confirm) = match self.pending_power {
+                    Some(PowerAction::Sleep) => ("KLIK LAGI UNTUK SLEEP", true),
+                    Some(PowerAction::Restart) => ("KLIK LAGI UNTUK RESTART", true),
+                    Some(PowerAction::Shutdown) => ("KLIK LAGI UNTUK MATIKAN PC", true),
+                    None => (concat!("NOTHING OS v", env!("CARGO_PKG_VERSION"), " · RELEASE BUILD"), false),
+                };
+                let fu: Vec<u16> = footer_txt.encode_utf16().collect();
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &fu,
+                    &bfmt,
+                    &D2D_RECT_F {
+                        left: px + 24.0,
+                        top: py + ph - 44.0,
+                        right: px + pw - 134.0,
+                        bottom: py + ph - 16.0,
+                    },
+                    if is_confirm { &red } else { &build_brush },
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+
+            let y_shift = py - self.panel_rect().1;
+            for (pa, (bx, by, bw, bh)) in self.power_button_rects() {
+                let by = by + y_shift;
+                let ico = match pa {
+                    PowerAction::Sleep => "moon",
+                    PowerAction::Restart => "rotate_cw",
+                    PowerAction::Shutdown => "power",
+                };
                 let pr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: bx,
-                        top: p_top,
-                        right: bx + pbw,
-                        bottom: p_bottom,
+                        top: by,
+                        right: bx + bw,
+                        bottom: by + bh,
                     },
-                    radiusX: 17.0,
-                    radiusY: 17.0,
+                    radiusX: bw * 0.5,
+                    radiusY: bh * 0.5,
                 };
                 let armed = self.pending_power == Some(pa);
                 let hovered = self.hovered_power == Some(pa);
@@ -877,22 +981,79 @@ impl NotchPopover {
                     &border
                 };
                 dc.FillRoundedRectangle(&pr, fill);
-                dc.DrawRoundedRectangle(&pr, stroke, if armed { 1.6 } else { 1.0 }, None);
+                dc.DrawRoundedRectangle(&pr, stroke, if armed { 1.5 } else { 0.9 }, None);
 
-                if armed {
-                    if let Some(ref fmt) = pfmt {
-                        let tu: Vec<u16> = "KONFIRMASI?".encode_utf16().collect();
-                        ID2D1RenderTarget::DrawText(dc, &tu, fmt, &pr.rect, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-                    }
+                let icx = bx + bw * 0.5;
+                let icy = by + bh * 0.5;
+                let tint = if armed {
+                    "#FFFFFF"
+                } else if is_shutdown {
+                    "#D71921"
                 } else {
-                    let icx = bx + pbw * 0.5;
-                    let icy = (p_top + p_bottom) * 0.5;
-                    let tint = if is_shutdown { "#D71921" } else { "#FFFFFF" };
-                    let _ = svgs.draw_icon_alpha(dc, ico, icx - 9.0, icy - 9.0, 18.0, tint, alpha);
-                }
+                    "#FFFFFF"
+                };
+                let _ = svgs.draw_icon_alpha(dc, ico, icx - 6.5, icy - 6.5, 13.0, tint, alpha);
             }
         }
     }
+}
+
+pub fn eq_column_height(col_idx: usize, phase: f32, playing: bool) -> usize {
+    if !playing {
+        return 1;
+    }
+    let x = col_idx as f32;
+    let w1 = (phase * 1.15 + x * 0.58).sin();
+    let w2 = (phase * 1.95 - x * 0.37).cos() * 0.55;
+    let w3 = (phase * 0.65 + x * 1.12).sin() * 0.35;
+    let norm = ((w1 + w2 + w3) / 1.9 * 0.5 + 0.5).clamp(0.0, 1.0);
+    1 + (norm * 4.2).round() as usize
+}
+
+fn spawn_media_watcher() -> Receiver<MediaNowPlaying> {
+    let (tx, rx) = mpsc::channel();
+    let _ = thread::Builder::new()
+        .name("nothing-os-media-watcher".to_string())
+        .spawn(move || {
+            let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+            let mut last: Option<MediaNowPlaying> = None;
+            loop {
+                if let Some(cur) = query_gsmtc_now_playing() {
+                    if last.as_ref() != Some(&cur) {
+                        if tx.send(cur.clone()).is_err() {
+                            break;
+                        }
+                        last = Some(cur);
+                    }
+                }
+                thread::sleep(Duration::from_millis(1200));
+            }
+            if com_ok {
+                unsafe { CoUninitialize() };
+            }
+        });
+    rx
+}
+
+fn query_gsmtc_now_playing() -> Option<MediaNowPlaying> {
+    let mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+        .ok()?
+        .get()
+        .ok()?;
+    let session = mgr.GetCurrentSession().ok()?;
+    let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
+    let title = props.Title().map(|h| h.to_string()).unwrap_or_default();
+    let artist = props.Artist().map(|h| h.to_string()).unwrap_or_default();
+    let playing = session
+        .GetPlaybackInfo()
+        .and_then(|pi| pi.PlaybackStatus())
+        .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        .unwrap_or(false);
+    Some(MediaNowPlaying {
+        title,
+        artist,
+        playing,
+    })
 }
 
 #[cfg(test)]
@@ -973,19 +1134,18 @@ mod tests {
     fn notch_power_buttons_require_two_click_confirmation_and_auto_cancel() {
         let mut notch = NotchPopover::new(1920);
         notch.open = true;
-        let (px, py, pw, ph) = notch.panel_rect();
-        let pbw = (pw - 44.0 - 16.0) / 3.0;
-        let btn_y = py + ph - 30.0;
-        let sleep_x = px + 22.0 + pbw * 0.5;
-        let restart_x = px + 22.0 + pbw + 8.0 + pbw * 0.5;
-        let shutdown_x = px + 22.0 + 2.0 * (pbw + 8.0) + pbw * 0.5;
+        let rects = notch.power_button_rects();
+        let center = |r: (f32, f32, f32, f32)| (r.0 + r.2 * 0.5, r.1 + r.3 * 0.5);
+        let (sleep_x, sleep_y) = center(rects[0].1);
+        let (restart_x, restart_y) = center(rects[1].1);
+        let (shutdown_x, shutdown_y) = center(rects[2].1);
 
         // 1st click arms Sleep without firing
-        assert_eq!(notch.hit_test_click(sleep_x, btn_y), NotchAction::Consumed);
+        assert_eq!(notch.hit_test_click(sleep_x, sleep_y), NotchAction::Consumed);
         assert_eq!(notch.pending_power, Some(PowerAction::Sleep));
 
         // Clicking a different button switches confirmation instead of firing
-        assert_eq!(notch.hit_test_click(restart_x, btn_y), NotchAction::Consumed);
+        assert_eq!(notch.hit_test_click(restart_x, restart_y), NotchAction::Consumed);
         assert_eq!(notch.pending_power, Some(PowerAction::Restart));
 
         // Auto-cancels after 4s timeout
@@ -993,11 +1153,32 @@ mod tests {
         assert_eq!(notch.pending_power, None);
 
         // 2 consecutive clicks on Shutdown fires Power(Shutdown)
-        assert_eq!(notch.hit_test_click(shutdown_x, btn_y), NotchAction::Consumed);
+        assert_eq!(notch.hit_test_click(shutdown_x, shutdown_y), NotchAction::Consumed);
         assert_eq!(
-            notch.hit_test_click(shutdown_x, btn_y),
+            notch.hit_test_click(shutdown_x, shutdown_y),
             NotchAction::Power(PowerAction::Shutdown)
         );
         assert_eq!(notch.pending_power, None);
+    }
+
+    #[test]
+    fn music_equalizer_animates_and_tracks_live_media_state() {
+        let mut notch = NotchPopover::new(1920);
+        notch.open = true;
+        notch.tab = NotchTab::Music;
+        assert!(notch.apply_media_state(MediaNowPlaying {
+            title: "Midnight City".into(),
+            artist: "M83".into(),
+            playing: true,
+        }));
+        assert_eq!(notch.track_title, "Midnight City");
+        assert_eq!(notch.track_artist, "M83");
+        assert!(notch.playing);
+
+        let before: Vec<usize> = (0..22).map(|i| eq_column_height(i, notch.eq_phase, true)).collect();
+        notch.step(0.35);
+        let after: Vec<usize> = (0..22).map(|i| eq_column_height(i, notch.eq_phase, true)).collect();
+        assert_ne!(before, after);
+        assert_eq!(eq_column_height(5, notch.eq_phase, false), 1);
     }
 }

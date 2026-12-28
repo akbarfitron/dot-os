@@ -2378,6 +2378,7 @@ fn main() {
             || calc_app.is_animating()
             || notes_app.is_animating()
             || notifications.is_animating()
+            || (notch.open && notch.tab == nothing_os::shell::notch::NotchTab::Music && notch.playing)
             || notch.timer_running
             || notch.recording
             || notch.pending_power.is_some()
@@ -2415,7 +2416,7 @@ fn main() {
             dirty = true;
             last_hidden_count = hidden_count;
         }
-        if thumbs.poll_ready() || widgets.take_dirty() {
+        if thumbs.poll_ready() || notch.poll_media() || widgets.take_dirty() {
             dirty = true;
         }
         if is_animating || was_animating {

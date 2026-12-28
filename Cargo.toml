@@ -23,6 +23,7 @@ features = [
     "Foundation",
     "Foundation_Collections",
     "Foundation_Numerics",
+    "Media_Control",
     "UI_Notifications",
     "UI_Notifications_Management",
     "Win32_Foundation",
