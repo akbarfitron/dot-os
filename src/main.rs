@@ -2556,8 +2556,16 @@ fn main() {
             })
             .unwrap_or((false, false, false, false));
 
+        let self_dragging = calc_app.is_dragging()
+            || notes_app.is_dragging()
+            || customize.is_dragging()
+            || widgets.is_dragging()
+            || control_center.active_slider.is_some()
+            || notch.dragging_volume;
+        let external_drag = lbutton_down && !self_dragging;
+
         if let Some(ws) = widget_surface.as_mut() {
-            ws.set_click_through(!over_desktop_widgets);
+            ws.set_click_through(external_drag || !over_desktop_widgets);
         }
 
         // Notification drawer stays click-through outside drawer_rect; auto-dismiss on outside desktop click.
@@ -2567,24 +2575,23 @@ fn main() {
         }
         prev_lbutton_down = lbutton_down;
 
-        let interactive = lockscreen.locked
-            || alt_tab.open
-            || calc_app.open
-            || calc_app.is_dragging()
-            || notes_app.open
-            || notes_app.is_dragging()
-            || spotlight.open
-            || start_menu.open
-            || customize.open
-            || customize.is_dragging()
-            || notch.open
-            || clock_popover.open
-            || control_center.open
-            || hidden_apps.open
-            || tray_apps.open
-            || (!fullscreen_game && (widgets.picker_open || widgets.is_dragging()))
-            || !notifications.is_click_through()
-            || cursor_over_ui;
+        let interactive = !external_drag
+            && (lockscreen.locked
+                || alt_tab.open
+                || calc_app.open
+                || notes_app.open
+                || spotlight.open
+                || start_menu.open
+                || customize.open
+                || notch.open
+                || clock_popover.open
+                || control_center.open
+                || hidden_apps.open
+                || tray_apps.open
+                || (!fullscreen_game && widgets.picker_open)
+                || !notifications.is_click_through()
+                || cursor_over_ui)
+            || self_dragging;
         surface.set_click_through(!interactive);
 
         let any_text_capture = notifications.reply_open

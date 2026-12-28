@@ -5,6 +5,16 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.1.6 — 28 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.1.6.exe`
+
+### Perbaikan
+- **Mencegah File Explorer Hang Saat Drag & Drop ke Browser:**
+  - Ketika tombol kiri mouse ditahan dari aplikasi eksternal (`lbutton_down && !self_dragging`, seperti saat menyeret file dari File Explorer ke Chrome/Brave/Edge), kedua layer overlay (`surface` dan `widget_surface`) otomatis dipertahankan **`WS_EX_TRANSPARENT` (tembus klik penuh)** sampai tombol dilepas.
+  - Mencegah benturan `SetWindowPos(SWP_FRAMECHANGED)` dan `IDropTarget` dengan proses OLE `DoDragDrop` Windows Explorer.
+
+---
+
 ## v1.1.5 — 28 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.1.5.exe`
 
