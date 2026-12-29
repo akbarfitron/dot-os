@@ -5,6 +5,19 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.2 — 29 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.2.exe`
+
+### Fitur Baru Dock (Persis Bawaan Windows 11)
+- **Preview Multi-Jendela di Dock (2–4 Tab/Jendela Sekaligus):**
+  - Jika satu aplikasi membuka 2–3+ jendela (misal beberapa jendela Chrome, File Explorer, atau VS Code), hover ikon di Dock kini menampilkan **strip preview horizontal berdampingan** untuk semua jendela aktifnya (lengkap dengan live thumbnail & judul jendela), plus indikator 1–3 titik merah di bawah ikon.
+- **Tutup Aplikasi Langsung dari Dock:**
+  - Setiap kartu preview punya tombol **`×`** di pojok kanan atas untuk menutup jendela tersebut (`WM_CLOSE`), serta **Klik Kanan ikon Dock → `× Tutup Aplikasi` / `× Tutup Semua (N)`**.
+- **Buka Jendela Baru untuk Aplikasi yang Sudah Terbuka:**
+  - Bisa lewat 4 cara instan: klik tombol **`+ BARU`** di header preview Dock, **Klik Kanan ikon → `+ Jendela Baru`**, **Middle-Click (Klik Tengah)**, atau **Shift + Klik Kiri** pada ikon Dock.
+
+---
+
 ## v1.2.1 — 29 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.2.1.exe`
 

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use windows::core::{s, w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     BOOL, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND,
-    LPARAM, POINT, RECT,
+    LPARAM, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -20,16 +20,17 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_SHIFT};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DispatchMessageW, EnumWindows, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PeekMessageW,
-    SetForegroundWindow, SetProcessDPIAware, SetWindowPos, ShowWindow, TranslateMessage,
-    GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    PostMessageW, SetForegroundWindow, SetProcessDPIAware, SetWindowPos, ShowWindow,
+    TranslateMessage, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MSG, PM_REMOVE,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNORMAL, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 use nothing_os::apps::{NothingCalculator, NothingNotes};
@@ -435,6 +436,18 @@ fn toggle_dock_window(hwnd_raw: isize) {
         }
     }
     restore_foreground(hwnd_raw);
+}
+
+fn close_window_gracefully(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+    unsafe {
+        if IsWindow(hwnd).as_bool() {
+            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 fn restore_foreground(hwnd_raw: isize) {
@@ -1201,6 +1214,28 @@ fn main() {
                     }
                 }
             }
+            if msg.message == WM_MBUTTONDOWN {
+                let x = ((msg.lParam.0 as u32 & 0xFFFF) as i16 as f32) / ui_scale;
+                let y = (((msg.lParam.0 as u32 >> 16) & 0xFFFF) as i16 as f32) / ui_scale;
+                if let DockAction::LaunchApp(target) = dock.hit_test_middle_click(x, y) {
+                    dock.close_context_menu();
+                    launch_or_open_native(
+                        &target,
+                        &mut calc_app,
+                        &mut notes_app,
+                        &mut notifications,
+                        fullscreen_game_now,
+                    );
+                    dirty = true;
+                }
+            }
+            if msg.message == WM_RBUTTONDOWN {
+                let x = ((msg.lParam.0 as u32 & 0xFFFF) as i16 as f32) / ui_scale;
+                let y = (((msg.lParam.0 as u32 >> 16) & 0xFFFF) as i16 as f32) / ui_scale;
+                if dock.hit_test_right_click(x, y) {
+                    dirty = true;
+                }
+            }
             if msg.message == WM_LBUTTONDOWN {
                 dirty = true;
                 let x = ((msg.lParam.0 as u32 & 0xFFFF) as i16 as f32) / ui_scale;
@@ -1807,7 +1842,8 @@ fn main() {
                             MenuBarAction::None => {}
                         }
                     } else {
-                        match dock.hit_test(x, y) {
+                        let shift_held = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) < 0 };
+                        match dock.hit_test_with_mods(x, y, shift_held) {
                             DockAction::LaunchApp(target) => {
                                 close_all_popovers(
                                     &mut start_menu,
@@ -1850,9 +1886,20 @@ fn main() {
                                 );
                                 toggle_dock_window(hwnd_raw);
                             }
+                            DockAction::CloseWindow(hwnd_raw) => {
+                                close_window_gracefully(hwnd_raw);
+                                last_running_refresh = Instant::now() - Duration::from_secs(5);
+                            }
+                            DockAction::CloseAllWindows(hwnds) => {
+                                for h in hwnds {
+                                    close_window_gracefully(h);
+                                }
+                                last_running_refresh = Instant::now() - Duration::from_secs(5);
+                            }
                             _ => {
                                 // Clean outside-click dismissal of all open popovers & native apps,
                                 // then let desktop widgets handle drag/resize/remove/media clicks cleanly.
+                                dock.close_context_menu();
                                 close_all_popovers(
                                     &mut start_menu,
                                     &mut control_center,
@@ -2515,6 +2562,9 @@ fn main() {
                 .unwrap_or(true);
             if moved || lbutton_down {
                 last_cursor = Some((cx, cy));
+                if !fullscreen_game && dock.contains_point(cx, cy) {
+                    dirty = true;
+                }
                 if !fullscreen_game && menubar.is_visible() && menubar.on_mouse_move(cx, cy) {
                     dirty = true;
                 }
@@ -2674,10 +2724,7 @@ fn main() {
                     && (point_in_rect(cx, cy, menubar.left_pill_rect())
                         || point_in_rect(cx, cy, menubar.center_pill_rect())
                         || point_in_rect(cx, cy, menubar.right_pill_rect()));
-                let over_dock = dock.visible_height() > 6.0 && {
-                    let (dx, dy, dw, dh) = dock.dock_rect();
-                    point_in_rect(cx, cy, (dx, dy - 24.0, dw, dh + 24.0))
-                };
+                let over_dock = dock.contains_point(cx, cy);
                 let over_cc =
                     control_center.open && point_in_rect(cx, cy, control_center.panel_rect());
                 let over_notch = notch.open && point_in_rect(cx, cy, notch.panel_rect());

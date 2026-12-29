@@ -34,6 +34,8 @@ pub enum DockAction {
     None,
     LaunchApp(String),
     FocusWindow(isize),
+    CloseWindow(isize),
+    CloseAllWindows(Vec<isize>),
     ToggleContextMenu(usize),
 }
 
@@ -44,6 +46,7 @@ pub struct DockItemState {
     pub running: bool,
     pub running_hwnd: isize,
     pub running_title: String,
+    pub open_windows: Vec<(isize, String)>,
     pub is_dynamic: bool,
 }
 
@@ -54,6 +57,11 @@ pub struct DarkGlassDock {
     pub items: Vec<DockItemState>,
     pub visibility: Spring1D,
     pub hovered_idx: Option<usize>,
+    pub hovered_preview_idx: Option<usize>,
+    pub hovered_preview_close: Option<usize>,
+    pub hovered_preview_new: bool,
+    pub context_menu_idx: Option<usize>,
+    pub hovered_ctx_row: Option<usize>,
     pub dock_opacity: f32,
     pub icon_variant: IconVariant,
 }
@@ -89,6 +97,7 @@ impl DarkGlassDock {
                 running: false,
                 running_hwnd: 0,
                 running_title: String::new(),
+                open_windows: Vec::new(),
                 is_dynamic: false,
             })
             .collect();
@@ -99,6 +108,11 @@ impl DarkGlassDock {
             items,
             visibility: Spring1D::new(0.0),
             hovered_idx: None,
+            hovered_preview_idx: None,
+            hovered_preview_close: None,
+            hovered_preview_new: false,
+            context_menu_idx: None,
+            hovered_ctx_row: None,
             dock_opacity: cfg.dock_opacity.clamp(0.15, 1.0),
             icon_variant: cfg.icon_variant,
         }
@@ -133,39 +147,45 @@ impl DarkGlassDock {
         let mut changed = false;
         let mut matched_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-        // 1) Update pinned items
+        // 1) Update pinned items (collect ALL open windows per app so 2-3+ tabs show in preview!)
         for item in &mut self.items {
             if item.is_dynamic {
                 continue;
             }
-            let found = open_windows.iter().find(|w| {
-                matches_running_window(
-                    &item.app.id,
-                    &item.app.label,
-                    &item.app.target,
-                    &w.exe_name,
-                    &w.title,
-                )
-            });
-            let new_running = found.is_some();
-            let new_hwnd = found.map(|w| w.hwnd_raw).unwrap_or(0);
-            let new_title = found.map(|w| w.title.clone()).unwrap_or_default();
-            if let Some(w) = found {
-                matched_keys.insert(classify_window_dedup_key(&w.exe_name, &w.title));
-            }
+            let matching: Vec<(isize, String)> = open_windows
+                .iter()
+                .filter(|w| {
+                    matches_running_window(
+                        &item.app.id,
+                        &item.app.label,
+                        &item.app.target,
+                        &w.exe_name,
+                        &w.title,
+                    )
+                })
+                .map(|w| {
+                    matched_keys.insert(classify_window_dedup_key(&w.exe_name, &w.title));
+                    (w.hwnd_raw, w.title.clone())
+                })
+                .collect();
+            let new_running = !matching.is_empty();
+            let new_hwnd = matching.first().map(|(h, _)| *h).unwrap_or(0);
+            let new_title = matching.first().map(|(_, t)| t.clone()).unwrap_or_default();
             if item.running != new_running
                 || item.running_hwnd != new_hwnd
                 || item.running_title != new_title
+                || item.open_windows != matching
             {
                 item.running = new_running;
                 item.running_hwnd = new_hwnd;
                 item.running_title = new_title;
+                item.open_windows = matching;
                 changed = true;
             }
         }
 
-        // 2) Collect unique open non-pinned apps (up to 6), separating UWP apps cleanly
-        let mut wanted_dyn: Vec<(String, &SwitcherWindow)> = Vec::new();
+        // 2) Collect grouped open non-pinned apps (up to 6), keeping all windows per app!
+        let mut wanted_dyn: Vec<(String, &SwitcherWindow, Vec<(isize, String)>)> = Vec::new();
         for w in open_windows {
             let exe_l = w.exe_name.to_lowercase();
             if exe_l.contains("rust-explorer") || exe_l.contains("rust explorer") {
@@ -175,31 +195,32 @@ impl DarkGlassDock {
             if key.is_empty() || matched_keys.contains(&key) {
                 continue;
             }
-            matched_keys.insert(key.clone());
-            wanted_dyn.push((key, w));
-            if wanted_dyn.len() >= 6 {
-                break;
+            if let Some(existing) = wanted_dyn.iter_mut().find(|(k, _, _)| k == &key) {
+                existing.2.push((w.hwnd_raw, w.title.clone()));
+            } else if wanted_dyn.len() < 6 {
+                wanted_dyn.push((key, w, vec![(w.hwnd_raw, w.title.clone())]));
             }
         }
 
-        let old_dyn_sig: Vec<(isize, &str, &str)> = self
+        let old_dyn_sig: Vec<(Vec<(isize, String)>, &str)> = self
             .items
             .iter()
             .filter(|i| i.is_dynamic)
-            .map(|i| (i.running_hwnd, i.app.icon_svg.as_str(), i.running_title.as_str()))
+            .map(|i| (i.open_windows.clone(), i.app.icon_svg.as_str()))
             .collect();
-        let new_dyn_sig: Vec<(isize, String, &str)> = wanted_dyn
+        let new_dyn_sig: Vec<(Vec<(isize, String)>, String)> = wanted_dyn
             .iter()
-            .map(|(_, w)| (w.hwnd_raw, format!("{}.svg", w.icon_svg), w.title.as_str()))
+            .map(|(_, w, wins)| (wins.clone(), format!("{}.svg", w.icon_svg)))
             .collect();
         let dyn_changed = old_dyn_sig.len() != new_dyn_sig.len()
-            || old_dyn_sig.iter().zip(new_dyn_sig.iter()).any(|(a, b)| {
-                a.0 != b.0 || a.1 != b.1.as_str() || a.2 != b.2
-            });
+            || old_dyn_sig
+                .iter()
+                .zip(new_dyn_sig.iter())
+                .any(|(a, b)| a.0 != b.0 || a.1 != b.1.as_str());
 
         if dyn_changed {
             self.items.retain(|i| !i.is_dynamic);
-            for (key, w) in wanted_dyn {
+            for (key, w, wins) in wanted_dyn {
                 let label = pretty_app_name_with_title(&w.exe_name, &w.title);
                 self.items.push(DockItemState {
                     app: PinnedApp {
@@ -212,12 +233,18 @@ impl DarkGlassDock {
                     running: true,
                     running_hwnd: w.hwnd_raw,
                     running_title: w.title.clone(),
+                    open_windows: wins,
                     is_dynamic: true,
                 });
             }
             if let Some(h) = self.hovered_idx {
                 if h >= self.items.len() {
                     self.hovered_idx = None;
+                }
+            }
+            if let Some(c) = self.context_menu_idx {
+                if c >= self.items.len() {
+                    self.context_menu_idx = None;
                 }
             }
             changed = true;
@@ -246,20 +273,145 @@ impl DarkGlassDock {
         changed
     }
 
+    pub fn close_context_menu(&mut self) {
+        self.context_menu_idx = None;
+        self.hovered_ctx_row = None;
+    }
+
+    /// Returns the interactive preview strip container `(x, y, w, h)` above the hovered running icon.
+    pub fn preview_strip_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        if self.visible_height() <= HANDLE_HIDE_THRESHOLD || self.context_menu_idx.is_some() {
+            return None;
+        }
+        let idx = self.hovered_idx?;
+        let item = self.items.get(idx)?;
+        let win_cnt = item.open_windows.len();
+        if !item.running || (win_cnt == 0 && item.running_hwnd == 0) {
+            return None;
+        }
+        let count = win_cnt.clamp(1, 4);
+        let layout = self.item_layout();
+        let (cx, cy, diam) = *layout.get(idx)?;
+        let card_w = 216.0_f32;
+        let card_gap = 10.0_f32;
+        let pad = 10.0_f32;
+        let header_h = 26.0_f32;
+        let card_h = 136.0_f32;
+        let total_w = (pad * 2.0 + count as f32 * card_w + (count.saturating_sub(1) as f32) * card_gap)
+            .min((self.screen_w as f32 - 16.0).max(220.0));
+        let total_h = pad + header_h + card_h + pad;
+        let sx = (cx - total_w * 0.5).clamp(8.0, (self.screen_w as f32 - total_w - 8.0).max(8.0));
+        let sy = (cy - diam * 0.5 - total_h - 10.0).max(52.0);
+        Some((sx, sy, total_w, total_h))
+    }
+
+    /// Returns `(card_rect, close_btn_rect, hwnd, title)` for each visible preview card (up to 4).
+    fn preview_card_rects(&self) -> Vec<((f32, f32, f32, f32), (f32, f32, f32, f32), isize, String)> {
+        let Some((sx, sy, sw, _)) = self.preview_strip_rect() else {
+            return Vec::new();
+        };
+        let Some(idx) = self.hovered_idx else {
+            return Vec::new();
+        };
+        let Some(item) = self.items.get(idx) else {
+            return Vec::new();
+        };
+        let wins: Vec<(isize, String)> = if !item.open_windows.is_empty() {
+            item.open_windows.iter().take(4).cloned().collect()
+        } else if item.running_hwnd != 0 {
+            vec![(item.running_hwnd, item.running_title.clone())]
+        } else {
+            return Vec::new();
+        };
+        let count = wins.len();
+        let pad = 10.0_f32;
+        let gap = 10.0_f32;
+        let card_w = ((sw - pad * 2.0 - (count.saturating_sub(1) as f32) * gap) / count as f32).max(120.0);
+        let card_y = sy + pad + 26.0;
+        let card_h = 136.0_f32;
+        wins.into_iter()
+            .enumerate()
+            .map(|(ci, (hwnd, title))| {
+                let cx = sx + pad + ci as f32 * (card_w + gap);
+                let close_r = (cx + card_w - 24.0, card_y + 4.0, 20.0, 20.0);
+                ((cx, card_y, card_w, card_h), close_r, hwnd, title)
+            })
+            .collect()
+    }
+
+    /// Returns the `+ BARU` new-window button rect in the top-right of the preview strip header.
+    fn preview_new_btn_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let (sx, sy, sw, _) = self.preview_strip_rect()?;
+        Some((sx + sw - 82.0, sy + 7.0, 72.0, 22.0))
+    }
+
+    /// Returns the right-click context menu rect `(x, y, w, h)` above the selected icon.
+    pub fn context_menu_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let idx = self.context_menu_idx?;
+        let item = self.items.get(idx)?;
+        let layout = self.item_layout();
+        let (cx, cy, diam) = *layout.get(idx)?;
+        let rows = if item.running { 2.0 } else { 1.0 };
+        let w = 186.0_f32;
+        let h = 16.0 + rows * 34.0;
+        let x = (cx - w * 0.5).clamp(8.0, (self.screen_w as f32 - w - 8.0).max(8.0));
+        let y = (cy - diam * 0.5 - h - 12.0).max(52.0);
+        Some((x, y, w, h))
+    }
+
+    /// Returns `true` when `(cx, cy)` is over the Dock pill, active preview strip, or context menu.
+    pub fn contains_point(&self, cx: f32, cy: f32) -> bool {
+        if self.visible_height() <= HANDLE_HIDE_THRESHOLD {
+            return false;
+        }
+        let (dx, dy, dw, dh) = self.dock_rect();
+        if cx >= dx && cx <= dx + dw && cy >= dy - 24.0 && cy <= dy + dh + 16.0 {
+            return true;
+        }
+        if let Some((sx, sy, sw, _sh)) = self.preview_strip_rect() {
+            if cx >= sx && cx <= sx + sw && cy >= sy && cy <= dy + dh {
+                return true;
+            }
+        }
+        if let Some((mx, my, mw, mh)) = self.context_menu_rect() {
+            if cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh + 20.0 {
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn step_animation(&mut self, dt: f32, cursor: Option<(f32, f32)>, fullscreen_game: bool) {
         let was_visible = self.visibility.target > 0.5;
         let center_x = self.screen_w as f32 * 0.5;
         let stay_half_w = (self.dock_rect().2 * 0.5 + 36.0).max(360.0);
+        let over_preview = cursor
+            .and_then(|(cx, cy)| {
+                let (sx, sy, sw, _) = self.preview_strip_rect()?;
+                let (_, dy, _, _) = self.dock_rect();
+                Some(cx >= sx - 8.0 && cx <= sx + sw + 8.0 && cy >= sy - 6.0 && cy <= dy + 16.0)
+            })
+            .unwrap_or(false);
+        let over_ctx = cursor
+            .and_then(|(cx, cy)| {
+                let (mx, my, mw, mh) = self.context_menu_rect()?;
+                Some(cx >= mx - 8.0 && cx <= mx + mw + 8.0 && cy >= my - 6.0 && cy <= my + mh + 28.0)
+            })
+            .unwrap_or(false);
+
         let reveal_zone = cursor
             .map(|(cx, cy)| {
                 if was_visible {
-                    (cx - center_x).abs() <= stay_half_w && cy >= (self.screen_h as f32 - 98.0)
+                    over_preview
+                        || over_ctx
+                        || ((cx - center_x).abs() <= stay_half_w
+                            && cy >= (self.screen_h as f32 - 98.0))
                 } else {
                     (cx - center_x).abs() <= 360.0 && cy >= (self.screen_h as f32 - 6.0)
                 }
             })
             .unwrap_or(false);
-        let vis_target = if !fullscreen_game && reveal_zone {
+        let vis_target = if !fullscreen_game && (reveal_zone || self.context_menu_idx.is_some()) {
             1.0
         } else {
             0.0
@@ -269,6 +421,11 @@ impl DarkGlassDock {
 
         if self.visible_height() <= HANDLE_HIDE_THRESHOLD || self.items.is_empty() {
             self.hovered_idx = None;
+            self.hovered_preview_idx = None;
+            self.hovered_preview_close = None;
+            self.hovered_preview_new = false;
+            self.context_menu_idx = None;
+            self.hovered_ctx_row = None;
             for item in &mut self.items {
                 item.scale.set_target(1.0);
                 item.scale.step(dt, 260.0, 24.0);
@@ -277,13 +434,45 @@ impl DarkGlassDock {
         }
 
         let (dx, dy, dw, dh) = self.dock_rect();
-        let hovering = cursor
+        let hovering_dock = cursor
             .map(|(cx, cy)| cx >= dx && cx <= dx + dw && cy >= dy - 24.0 && cy <= dy + dh + 12.0)
             .unwrap_or(false);
 
-        if hovering {
+        // Update preview card & context menu hover feedback
+        self.hovered_preview_idx = None;
+        self.hovered_preview_close = None;
+        self.hovered_preview_new = false;
+        self.hovered_ctx_row = None;
+
+        if let Some((cx, cy)) = cursor {
+            if let Some((mx, my, mw, mh)) = self.context_menu_rect() {
+                if cx >= mx && cx <= mx + mw && cy >= my && cy <= my + mh {
+                    let row = ((cy - (my + 8.0)) / 34.0) as isize;
+                    if row >= 0 && row < 2 {
+                        self.hovered_ctx_row = Some(row as usize);
+                    }
+                }
+            } else if over_preview {
+                if let Some((nx, ny, nw, nh)) = self.preview_new_btn_rect() {
+                    if cx >= nx && cx <= nx + nw && cy >= ny && cy <= ny + nh {
+                        self.hovered_preview_new = true;
+                    }
+                }
+                for (ci, (cr, clr, _, _)) in self.preview_card_rects().into_iter().enumerate() {
+                    if cx >= clr.0 && cx <= clr.0 + clr.2 && cy >= clr.1 && cy <= clr.1 + clr.3 {
+                        self.hovered_preview_close = Some(ci);
+                        self.hovered_preview_idx = Some(ci);
+                        break;
+                    } else if cx >= cr.0 && cx <= cr.0 + cr.2 && cy >= cr.1 && cy <= cr.1 + cr.3 {
+                        self.hovered_preview_idx = Some(ci);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if hovering_dock && !over_ctx {
             let (cx, _) = cursor.unwrap();
-            // Compute slot distance against unmagnified centers to prevent horizontal jitter.
             let base_w = DOCK_PAD_X * 2.0 + (self.items.len() as f32) * BASE_SLOT_PITCH;
             let base_slot0_cx =
                 ((self.screen_w as f32) - base_w) * 0.5 + DOCK_PAD_X + BASE_SLOT_PITCH * 0.5;
@@ -295,6 +484,14 @@ impl DarkGlassDock {
             for (i, item) in self.items.iter_mut().enumerate() {
                 let dist_slots = (i as f32) - cursor_slot;
                 item.scale.set_target(dock_magnification_scale(dist_slots));
+                item.scale.step(dt, 280.0, 24.0);
+            }
+        } else if over_preview || over_ctx {
+            // Keep hovered_idx locked steadily while user interacts with preview strip or context menu!
+            let lock_idx = self.context_menu_idx.or(self.hovered_idx);
+            for (i, item) in self.items.iter_mut().enumerate() {
+                let tgt = if lock_idx == Some(i) { 1.32 } else { 1.0 };
+                item.scale.set_target(tgt);
                 item.scale.step(dt, 280.0, 24.0);
             }
         } else {
@@ -324,16 +521,70 @@ impl DarkGlassDock {
         out
     }
 
-    pub fn hit_test(&self, x: f32, y: f32) -> DockAction {
+    pub fn hit_test(&mut self, x: f32, y: f32) -> DockAction {
+        self.hit_test_with_mods(x, y, false)
+    }
+
+    /// Handles left-click on context menu, multi-window preview cards (`×` close / focus / `+ BARU`),
+    /// or dock icons (`Shift+Click` opens a new window/instance even if already running).
+    pub fn hit_test_with_mods(&mut self, x: f32, y: f32, shift_held: bool) -> DockAction {
         if self.visible_height() <= HANDLE_HIDE_THRESHOLD || self.items.is_empty() {
             return DockAction::None;
         }
 
+        // 1) Context menu click
+        if let Some((mx, my, mw, mh)) = self.context_menu_rect() {
+            let idx = self.context_menu_idx.unwrap_or(0);
+            self.context_menu_idx = None;
+            self.hovered_ctx_row = None;
+            if x >= mx && x <= mx + mw && y >= my && y <= my + mh {
+                if let Some(item) = self.items.get(idx) {
+                    let row = ((y - (my + 8.0)) / 34.0) as usize;
+                    if row == 0 {
+                        return DockAction::LaunchApp(item.app.target.clone());
+                    } else if row == 1 && item.running {
+                        let hwnds: Vec<isize> = if !item.open_windows.is_empty() {
+                            item.open_windows.iter().map(|(h, _)| *h).collect()
+                        } else if item.running_hwnd != 0 {
+                            vec![item.running_hwnd]
+                        } else {
+                            Vec::new()
+                        };
+                        if !hwnds.is_empty() {
+                            return DockAction::CloseAllWindows(hwnds);
+                        }
+                    }
+                }
+                return DockAction::None;
+            }
+        }
+
+        // 2) Multi-window Preview Strip clicks (`+ BARU`, per-card `×` close, or focus specific window)
+        if let Some((nx, ny, nw, nh)) = self.preview_new_btn_rect() {
+            if x >= nx && x <= nx + nw && y >= ny && y <= ny + nh {
+                if let Some(item) = self.hovered_idx.and_then(|i| self.items.get(i)) {
+                    return DockAction::LaunchApp(item.app.target.clone());
+                }
+            }
+        }
+        for (cr, clr, hwnd, _) in self.preview_card_rects() {
+            if x >= clr.0 && x <= clr.0 + clr.2 && y >= clr.1 && y <= clr.1 + clr.3 {
+                return DockAction::CloseWindow(hwnd);
+            }
+            if x >= cr.0 && x <= cr.0 + cr.2 && y >= cr.1 && y <= cr.1 + cr.3 {
+                return DockAction::FocusWindow(hwnd);
+            }
+        }
+
+        // 3) Dock Icon click
         let layout = self.item_layout();
         for (i, (cx, cy, diam)) in layout.into_iter().enumerate() {
             let half = diam * 0.55;
             if x >= cx - half && x <= cx + half && y >= cy - half && y <= cy + half {
                 let item = &self.items[i];
+                if shift_held {
+                    return DockAction::LaunchApp(item.app.target.clone());
+                }
                 let target_l = item.app.target.trim().to_lowercase();
                 let is_native = matches!(
                     target_l.as_str(),
@@ -347,6 +598,47 @@ impl DarkGlassDock {
         }
 
         DockAction::None
+    }
+
+    /// Middle-click on any dock icon always opens a new window/instance (Windows 11 standard).
+    pub fn hit_test_middle_click(&self, x: f32, y: f32) -> DockAction {
+        if self.visible_height() <= HANDLE_HIDE_THRESHOLD || self.items.is_empty() {
+            return DockAction::None;
+        }
+        let layout = self.item_layout();
+        for (i, (cx, cy, diam)) in layout.into_iter().enumerate() {
+            let half = diam * 0.55;
+            if x >= cx - half && x <= cx + half && y >= cy - half && y <= cy + half {
+                return DockAction::LaunchApp(self.items[i].app.target.clone());
+            }
+        }
+        DockAction::None
+    }
+
+    /// Right-click on any dock icon opens the compact `Jendela Baru / Tutup Aplikasi` context menu.
+    pub fn hit_test_right_click(&mut self, x: f32, y: f32) -> bool {
+        if self.visible_height() <= HANDLE_HIDE_THRESHOLD || self.items.is_empty() {
+            self.context_menu_idx = None;
+            return false;
+        }
+        let layout = self.item_layout();
+        for (i, (cx, cy, diam)) in layout.into_iter().enumerate() {
+            let half = diam * 0.55;
+            if x >= cx - half && x <= cx + half && y >= cy - half && y <= cy + half {
+                self.context_menu_idx = if self.context_menu_idx == Some(i) {
+                    None
+                } else {
+                    self.hovered_idx = Some(i);
+                    Some(i)
+                };
+                return true;
+            }
+        }
+        if self.context_menu_idx.is_some() {
+            self.context_menu_idx = None;
+            return true;
+        }
+        false
     }
 
     pub fn render(
@@ -468,82 +760,32 @@ impl DarkGlassDock {
                     vis,
                 );
 
-                // Nothing Red active dot under hovered or running icons.
+                // Nothing Red active dot(s) under hovered or running icons (1..3 dots for multi-window apps).
                 if is_hovered || item.running {
-                    dc.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: cx,
-                                y: dy + dh - 7.0,
+                    let dot_cnt = item.open_windows.len().clamp(1, 3);
+                    let spacing = 6.0;
+                    let start_x = cx - ((dot_cnt - 1) as f32 * spacing) * 0.5;
+                    for di in 0..dot_cnt {
+                        dc.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: start_x + di as f32 * spacing,
+                                    y: dy + dh - 7.0,
+                                },
+                                radiusX: 2.0,
+                                radiusY: 2.0,
                             },
-                            radiusX: 2.0,
-                            radiusY: 2.0,
-                        },
-                        &red_brush,
-                    );
+                            &red_brush,
+                        );
+                    }
                 }
 
-                // Live Window Preview card (when running) + floating tooltip pill above hovered icon.
-                if is_hovered {
-                    if item.running && item.running_hwnd != 0 {
-                        let pw = 224.0_f32;
-                        let ph = 148.0_f32;
-                        let px = (cx - pw * 0.5).clamp(8.0, (self.screen_w as f32) - pw - 8.0);
-                        let py = cy - radius - ph - 14.0;
-                        let pr = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: px,
-                                top: py,
-                                right: px + pw,
-                                bottom: py + ph,
-                            },
-                            radiusX: 18.0,
-                            radiusY: 18.0,
-                        };
-                        dc.FillRoundedRectangle(&pr, &tooltip_brush);
-                        dc.DrawRoundedRectangle(&pr, &rim_brush, 1.2, None);
-
-                        let thumb_rect = D2D_RECT_F {
-                            left: px + 8.0,
-                            top: py + 8.0,
-                            right: px + pw - 8.0,
-                            bottom: py + ph - 28.0,
-                        };
-                        if !thumbs.draw_thumbnail(dc, item.running_hwnd, thumb_rect, vis) {
-                            let _ = svgs.draw_icon_alpha(
-                                dc,
-                                icon_stem,
-                                px + pw * 0.5 - 18.0,
-                                py + 44.0,
-                                36.0,
-                                "#FFFFFF",
-                                vis,
-                            );
-                        }
-                        if let Some(ref fmt) = tooltip_fmt {
-                            let lbl = if item.running_title.is_empty() {
-                                item.app.label.clone()
-                            } else {
-                                format!("{} · {}", item.app.label, item.running_title.chars().take(18).collect::<String>())
-                            };
-                            let wide: Vec<u16> = lbl.encode_utf16().collect();
-                            let trect = D2D_RECT_F {
-                                left: px + 10.0,
-                                top: py + ph - 24.0,
-                                right: px + pw - 10.0,
-                                bottom: py + ph - 4.0,
-                            };
-                            ID2D1RenderTarget::DrawText(
-                                dc,
-                                &wide,
-                                fmt,
-                                &trect,
-                                &white_brush,
-                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                DWRITE_MEASURING_MODE_NATURAL,
-                            );
-                        }
-                    } else if let Some(ref fmt) = tooltip_fmt {
+                // Tooltip pill only when hovered & NOT running (running apps render the multi-window strip below).
+                if is_hovered
+                    && self.context_menu_idx.is_none()
+                    && (!item.running || (item.open_windows.is_empty() && item.running_hwnd == 0))
+                {
+                    if let Some(ref fmt) = tooltip_fmt {
                         let tw = ((item.app.label.len() as f32) * 7.5 + 24.0).clamp(64.0, 180.0);
                         let th = 24.0;
                         let tx = (cx - tw * 0.5).clamp(8.0, (self.screen_w as f32) - tw - 8.0);
@@ -577,6 +819,261 @@ impl DarkGlassDock {
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
+                    }
+                }
+            }
+
+            // Windows 11-style Multi-Window Preview Strip (shows 1..4 open windows side-by-side + `×` close + `+ BARU`)
+            if let Some((sx, sy, sw, sh)) = self.preview_strip_rect() {
+                if let Some(item) = self.hovered_idx.and_then(|i| self.items.get(i)) {
+                    let strip_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: sx,
+                            top: sy,
+                            right: sx + sw,
+                            bottom: sy + sh,
+                        },
+                        radiusX: 20.0,
+                        radiusY: 20.0,
+                    };
+                    dc.FillRoundedRectangle(&strip_rr, &tooltip_brush);
+                    dc.DrawRoundedRectangle(&strip_rr, &rim_brush, 1.1, None);
+
+                    let cards = self.preview_card_rects();
+                    if let Ok(hdr_fmt) = fonts.format(FONT_SANS, 11.0, true, false) {
+                        let hdr_txt = if cards.len() > 1 {
+                            format!("{}  ({} Jendela)", item.app.label, item.open_windows.len())
+                        } else {
+                            item.app.label.clone()
+                        };
+                        let wide: Vec<u16> = hdr_txt.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &wide,
+                            &hdr_fmt,
+                            &D2D_RECT_F {
+                                left: sx + 12.0,
+                                top: sy + 9.0,
+                                right: sx + sw - 90.0,
+                                bottom: sy + 28.0,
+                            },
+                            &white_brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+
+                    // `+ BARU` new-window pill button
+                    if let Some((nx, ny, nw, nh)) = self.preview_new_btn_rect() {
+                        let new_rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: nx,
+                                top: ny,
+                                right: nx + nw,
+                                bottom: ny + nh,
+                            },
+                            radiusX: 11.0,
+                            radiusY: 11.0,
+                        };
+                        dc.FillRoundedRectangle(
+                            &new_rr,
+                            if self.hovered_preview_new {
+                                &white_brush
+                            } else {
+                                &dark_circle_brush
+                            },
+                        );
+                        dc.DrawRoundedRectangle(
+                            &new_rr,
+                            if self.hovered_preview_new { &red_brush } else { &rim_brush },
+                            0.9,
+                            None,
+                        );
+                        if let Ok(bfmt) = fonts.format(FONT_SANS, 10.0, true, true) {
+                            let bt: Vec<u16> = "+ BARU".encode_utf16().collect();
+                            let Ok(blk) = dc.CreateSolidColorBrush(&hex_color(0x000000, vis), None) else { return };
+                            ID2D1RenderTarget::DrawText(
+                                dc,
+                                &bt,
+                                &bfmt,
+                                &new_rr.rect,
+                                if self.hovered_preview_new { &blk } else { &white_brush },
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                    }
+
+                    let icon_stem = item
+                        .app
+                        .icon_svg
+                        .strip_suffix(".svg")
+                        .unwrap_or(&item.app.icon_svg);
+                    let card_title_fmt = fonts.format(FONT_SANS, 10.5, false, false).ok();
+                    let close_fmt = fonts.format(FONT_SANS, 11.0, true, true).ok();
+
+                    for (ci, (cr, clr, hwnd, title)) in cards.into_iter().enumerate() {
+                        let card_hov = self.hovered_preview_idx == Some(ci);
+                        let close_hov = self.hovered_preview_close == Some(ci);
+                        let card_rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: cr.0,
+                                top: cr.1,
+                                right: cr.0 + cr.2,
+                                bottom: cr.1 + cr.3,
+                            },
+                            radiusX: 14.0,
+                            radiusY: 14.0,
+                        };
+                        dc.FillRoundedRectangle(&card_rr, &dark_circle_brush);
+                        dc.DrawRoundedRectangle(
+                            &card_rr,
+                            if card_hov { &white_brush } else { &rim_brush },
+                            if card_hov { 1.3 } else { 0.85 },
+                            None,
+                        );
+
+                        // Per-card window title (top-left) + `×` close button (top-right)
+                        if let Some(ref fmt) = card_title_fmt {
+                            let short_t = if title.is_empty() {
+                                item.app.label.clone()
+                            } else {
+                                title.chars().take(24).collect::<String>()
+                            };
+                            let wide: Vec<u16> = short_t.encode_utf16().collect();
+                            ID2D1RenderTarget::DrawText(
+                                dc,
+                                &wide,
+                                fmt,
+                                &D2D_RECT_F {
+                                    left: cr.0 + 8.0,
+                                    top: cr.1 + 5.0,
+                                    right: clr.0 - 4.0,
+                                    bottom: cr.1 + 23.0,
+                                },
+                                &white_brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+
+                        let cl_rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: clr.0,
+                                top: clr.1,
+                                right: clr.0 + clr.2,
+                                bottom: clr.1 + clr.3,
+                            },
+                            radiusX: 10.0,
+                            radiusY: 10.0,
+                        };
+                        dc.FillRoundedRectangle(
+                            &cl_rr,
+                            if close_hov { &red_brush } else { &dark_glass_brush },
+                        );
+                        if let Some(ref fmt) = close_fmt {
+                            let xt: Vec<u16> = "×".encode_utf16().collect();
+                            ID2D1RenderTarget::DrawText(
+                                dc,
+                                &xt,
+                                fmt,
+                                &cl_rr.rect,
+                                &white_brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+
+                        // Live window thumbnail below card header
+                        let thumb_rect = D2D_RECT_F {
+                            left: cr.0 + 6.0,
+                            top: cr.1 + 26.0,
+                            right: cr.0 + cr.2 - 6.0,
+                            bottom: cr.1 + cr.3 - 6.0,
+                        };
+                        if !thumbs.draw_thumbnail(dc, hwnd, thumb_rect, vis) {
+                            let _ = svgs.draw_icon_alpha(
+                                dc,
+                                icon_stem,
+                                cr.0 + cr.2 * 0.5 - 16.0,
+                                cr.1 + 60.0,
+                                32.0,
+                                "#FFFFFF",
+                                vis,
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Right-Click Context Menu (`+ Jendela Baru` | `× Tutup Aplikasi`)
+            if let Some((mx, my, mw, mh)) = self.context_menu_rect() {
+                if let Some(item) = self.context_menu_idx.and_then(|i| self.items.get(i)) {
+                    let menu_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: mx,
+                            top: my,
+                            right: mx + mw,
+                            bottom: my + mh,
+                        },
+                        radiusX: 16.0,
+                        radiusY: 16.0,
+                    };
+                    dc.FillRoundedRectangle(&menu_rr, &tooltip_brush);
+                    dc.DrawRoundedRectangle(&menu_rr, &rim_brush, 1.1, None);
+
+                    let Ok(blk) = dc.CreateSolidColorBrush(&hex_color(0x000000, vis), None) else { return };
+                    let mfmt = fonts.format(FONT_SANS, 11.5, true, false).ok();
+                    let mut rows: Vec<(String, bool)> = vec![("+  Jendela Baru".to_string(), false)];
+                    if item.running {
+                        let cnt = item.open_windows.len();
+                        let close_lbl = if cnt > 1 {
+                            format!("×  Tutup Semua ({cnt})")
+                        } else {
+                            "×  Tutup Aplikasi".to_string()
+                        };
+                        rows.push((close_lbl, true));
+                    }
+                    for (ri, (label, is_danger)) in rows.into_iter().enumerate() {
+                        let ry = my + 8.0 + ri as f32 * 34.0;
+                        let hov = self.hovered_ctx_row == Some(ri);
+                        if hov {
+                            let rrr = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: mx + 6.0,
+                                    top: ry,
+                                    right: mx + mw - 6.0,
+                                    bottom: ry + 30.0,
+                                },
+                                radiusX: 10.0,
+                                radiusY: 10.0,
+                            };
+                            dc.FillRoundedRectangle(&rrr, if is_danger { &red_brush } else { &white_brush });
+                        }
+                        if let Some(ref fmt) = mfmt {
+                            let wide: Vec<u16> = label.encode_utf16().collect();
+                            let brush = if hov {
+                                if is_danger { &white_brush } else { &blk }
+                            } else if is_danger {
+                                &red_brush
+                            } else {
+                                &white_brush
+                            };
+                            ID2D1RenderTarget::DrawText(
+                                dc,
+                                &wide,
+                                fmt,
+                                &D2D_RECT_F {
+                                    left: mx + 14.0,
+                                    top: ry + 6.0,
+                                    right: mx + mw - 12.0,
+                                    bottom: ry + 26.0,
+                                },
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
                     }
                 }
             }
@@ -1249,5 +1746,64 @@ mod tests {
         let wa_idx = dock.items.iter().position(|i| i.app.id == "whatsapp").unwrap();
         let (wx, wy, _) = dock.item_layout()[wa_idx];
         assert_eq!(dock.hit_test(wx, wy), DockAction::FocusWindow(1004));
+    }
+
+    #[test]
+    fn dock_multi_window_preview_supports_3_tabs_close_and_new_window() {
+        let cfg = AppConfig::default();
+        let mut dock = DarkGlassDock::new_headless(1920, 1080, &cfg);
+        let wins = vec![
+            SwitcherWindow {
+                hwnd_raw: 2001,
+                title: "Tab Satu — Google Chrome".into(),
+                exe_name: "chrome.exe".into(),
+                icon_svg: "chrome".into(),
+            },
+            SwitcherWindow {
+                hwnd_raw: 2002,
+                title: "Tab Dua — Google Chrome".into(),
+                exe_name: "chrome.exe".into(),
+                icon_svg: "chrome".into(),
+            },
+            SwitcherWindow {
+                hwnd_raw: 2003,
+                title: "Tab Tiga — Google Chrome".into(),
+                exe_name: "chrome.exe".into(),
+                icon_svg: "chrome".into(),
+            },
+        ];
+        assert!(dock.sync_open_windows(&wins));
+
+        let idx = dock
+            .items
+            .iter()
+            .position(|i| i.open_windows.len() == 3)
+            .expect("expected 3 grouped windows for Chrome");
+        for _ in 0..120 {
+            dock.step_animation(1.0 / 60.0, Some((960.0, 1078.0)), false);
+        }
+        let (ix, iy, _) = dock.item_layout()[idx];
+        dock.hovered_idx = Some(idx);
+
+        // Preview strip shows all 3 windows side-by-side
+        let cards = dock.preview_card_rects();
+        assert_eq!(cards.len(), 3);
+        // Clicking card #2 focuses HWND 2002
+        let (c2, cl2, _, _) = cards[1];
+        assert_eq!(dock.hit_test(c2.0 + 20.0, c2.1 + 60.0), DockAction::FocusWindow(2002));
+        // Clicking `×` on card #2 closes HWND 2002
+        assert_eq!(dock.hit_test(cl2.0 + 10.0, cl2.1 + 10.0), DockAction::CloseWindow(2002));
+        // Clicking `+ BARU` or Shift+Click or Middle-Click launches a new window
+        let (nx, ny, nw, nh) = dock.preview_new_btn_rect().unwrap();
+        assert!(matches!(dock.hit_test(nx + nw * 0.5, ny + nh * 0.5), DockAction::LaunchApp(_)));
+        assert!(matches!(dock.hit_test_with_mods(ix, iy, true), DockAction::LaunchApp(_)));
+        assert!(matches!(dock.hit_test_middle_click(ix, iy), DockAction::LaunchApp(_)));
+        // Right-click context menu -> Close All closes all 3 HWNDs
+        assert!(dock.hit_test_right_click(ix, iy));
+        let (mx, my, mw, _) = dock.context_menu_rect().unwrap();
+        assert_eq!(
+            dock.hit_test(mx + mw * 0.5, my + 8.0 + 34.0 + 15.0),
+            DockAction::CloseAllWindows(vec![2001, 2002, 2003])
+        );
     }
 }
