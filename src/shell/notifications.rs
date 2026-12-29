@@ -20,9 +20,7 @@ static NEXT_TOAST_ID: AtomicU64 = AtomicU64::new(1);
 const MAX_VISIBLE_TOASTS: usize = 3;
 const MAX_REPLY_CHARS: usize = 240;
 
-const OVERLAY_X: f32 = 20.0;
-const OVERLAY_Y: f32 = 20.0;
-const OVERLAY_W: f32 = 410.0;
+const OVERLAY_W: f32 = 420.0;
 const OVERLAY_COMPACT_H: f32 = 72.0;
 const OVERLAY_EXPANDED_H: f32 = 126.0;
 
@@ -58,6 +56,18 @@ impl Toast {
             message: message.to_string(),
             icon_svg: "settings.svg".to_string(),
             ttl_secs: 4.0,
+            elapsed_secs: 0.0,
+        }
+    }
+
+    pub fn incoming(app_name: &str, sender: &str, message: &str, icon_svg: &str) -> Self {
+        Self {
+            id: NEXT_TOAST_ID.fetch_add(1, Ordering::Relaxed),
+            app_name: app_name.to_string(),
+            sender: sender.to_string(),
+            message: message.to_string(),
+            icon_svg: icon_svg.to_string(),
+            ttl_secs: 5.0,
             elapsed_secs: 0.0,
         }
     }
@@ -332,12 +342,24 @@ impl NotificationEngine {
         self.toast_anim.step(dt, 280.0, 26.0);
     }
 
-    /// Renders the Discord-style top-left dark transparent glass overlay for the latest toast.
+    /// Returns the Top-Center locked toast rectangle `(x, y, w, h)` for any screen width.
+    pub fn toast_rect(&self, screen_w: u32, fullscreen_game: bool) -> (f32, f32, f32, f32) {
+        let w = OVERLAY_W.min((screen_w as f32 - 32.0).max(280.0));
+        let x = ((screen_w as f32) - w) * 0.5;
+        let y = if fullscreen_game { 18.0 } else { 54.0 };
+        let reply_p = self.reply_anim.value.clamp(0.0, 1.0);
+        let h = OVERLAY_COMPACT_H + (OVERLAY_EXPANDED_H - OVERLAY_COMPACT_H) * reply_p;
+        (x, y, w, h)
+    }
+
+    /// Renders the Top-Center locked DOTS.OS dark-glass toast overlay for the latest notification.
     pub fn render_gaming_top_left(
         &self,
         dc: &ID2D1DeviceContext5,
         fonts: &FontPalette,
         svgs: &SvgIconCache,
+        screen_w: u32,
+        fullscreen_game: bool,
     ) {
         let Some(toast) = self.active_toasts.last() else {
             return;
@@ -349,22 +371,26 @@ impl NotificationEngine {
         }
         let reply_p = self.reply_anim.value.clamp(0.0, 1.0);
         let is_whatsapp = toast.app_name.eq_ignore_ascii_case("whatsapp");
-        let h = OVERLAY_COMPACT_H + (OVERLAY_EXPANDED_H - OVERLAY_COMPACT_H) * reply_p;
+        let is_antigravity = toast.app_name.eq_ignore_ascii_case("antigravity");
+        let (ox, oy_base, ow, h) = self.toast_rect(screen_w, fullscreen_game);
         let radius = 22.0 + 2.0 * reply_p;
         let slide_y = -(1.0 - alpha) * 14.0;
-        let oy = OVERLAY_Y + slide_y;
+        let oy = oy_base + slide_y;
 
-        let glass_bg = rgba_f(11, 11, 15, 0.88 * alpha);
+        let glass_bg = rgba_f(11, 11, 15, 0.92 * alpha);
         let green_color = hex_color(COLOR_WHATSAPP_GREEN, alpha);
+        let red_color = hex_color(COLOR_NOTHING_RED, alpha);
         let rim_color = if is_whatsapp {
-            hex_color(COLOR_WHATSAPP_GREEN, 0.55 * alpha)
+            hex_color(COLOR_WHATSAPP_GREEN, 0.62 * alpha)
+        } else if is_antigravity {
+            hex_color(COLOR_NOTHING_RED, 0.72 * alpha)
         } else {
-            rgba_f(255, 255, 255, 0.16 * alpha)
+            rgba_f(255, 255, 255, 0.24 * alpha)
         };
         let badge_bg = hex_color(0x16161B, alpha);
         let input_bg = hex_color(0x1A1A1E, alpha);
         let white_color = hex_color(0xFFFFFF, alpha);
-        let muted_color = hex_color(0xFFFFFF, 0.70 * alpha);
+        let muted_color = hex_color(0xFFFFFF, 0.72 * alpha);
         let black_color = hex_color(0x000000, alpha);
 
         unsafe {
@@ -375,6 +401,9 @@ impl NotificationEngine {
                 return;
             };
             let Ok(green_brush) = dc.CreateSolidColorBrush(&green_color, None) else {
+                return;
+            };
+            let Ok(red_brush) = dc.CreateSolidColorBrush(&red_color, None) else {
                 return;
             };
             let Ok(badge_brush) = dc.CreateSolidColorBrush(&badge_bg, None) else {
@@ -403,26 +432,26 @@ impl NotificationEngine {
             };
             let _ = msg_fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
-            let Ok(hint_fmt) = fonts.format(FONT_MONO, 10.0, true, true) else {
+            let Ok(hint_fmt) = fonts.format(FONT_MONO, 9.5, true, true) else {
                 return;
             };
 
-            // Outer dark transparent glass pill
+            // Outer dark transparent glass pill (Top-Center locked)
             let outer_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
-                    left: OVERLAY_X,
+                    left: ox,
                     top: oy,
-                    right: OVERLAY_X + OVERLAY_W,
+                    right: ox + ow,
                     bottom: oy + h,
                 },
                 radiusX: radius,
                 radiusY: radius,
             };
             dc.FillRoundedRectangle(&outer_rr, &glass_brush);
-            dc.DrawRoundedRectangle(&outer_rr, &rim_brush, 1.0, None);
+            dc.DrawRoundedRectangle(&outer_rr, &rim_brush, 1.15, None);
 
-            // Left circular avatar badge with #25D366 WhatsApp ring + SVG icon
-            let cx = OVERLAY_X + 36.0;
+            // Left circular avatar badge with app-accent ring + SVG icon
+            let cx = ox + 36.0;
             let cy = oy + 36.0;
             let r = 20.0;
             let ell = D2D1_ELLIPSE {
@@ -431,7 +460,14 @@ impl NotificationEngine {
                 radiusY: r,
             };
             dc.FillEllipse(&ell, &badge_brush);
-            dc.DrawEllipse(&ell, &green_brush, 2.0, None);
+            let ring_brush = if is_whatsapp {
+                &green_brush
+            } else if is_antigravity {
+                &red_brush
+            } else {
+                &rim_brush
+            };
+            dc.DrawEllipse(&ell, ring_brush, 2.0, None);
 
             let icon_stem = toast
                 .icon_svg
@@ -455,9 +491,9 @@ impl NotificationEngine {
                 &toast.sender,
                 &sender_fmt,
                 &white_brush,
-                OVERLAY_X + 68.0,
+                ox + 68.0,
                 oy + 14.0,
-                OVERLAY_X + OVERLAY_W - 84.0,
+                ox + ow - 96.0,
                 oy + 36.0,
             );
             draw_text(
@@ -465,29 +501,42 @@ impl NotificationEngine {
                 &toast.message,
                 &msg_fmt,
                 &muted_brush,
-                OVERLAY_X + 68.0,
+                ox + 68.0,
                 oy + 36.0,
-                OVERLAY_X + OVERLAY_W - 18.0,
+                ox + ow - 18.0,
                 oy + 58.0,
             );
 
-            // Top-right [Alt+R] hint pill
+            // Top-right badge: [Alt+R] for WhatsApp, or uppercase app tag for other notifications
+            let tag_w = if is_whatsapp { 66.0 } else { 84.0 };
             let hint_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
-                    left: OVERLAY_X + OVERLAY_W - 76.0,
+                    left: ox + ow - tag_w - 14.0,
                     top: oy + 14.0,
-                    right: OVERLAY_X + OVERLAY_W - 14.0,
+                    right: ox + ow - 14.0,
                     bottom: oy + 34.0,
                 },
                 radiusX: 10.0,
                 radiusY: 10.0,
             };
             dc.FillRoundedRectangle(&hint_rr, &input_brush);
+            let tag_label = if is_whatsapp {
+                "[Alt+R]".to_string()
+            } else {
+                toast.app_name.chars().take(11).collect::<String>().to_uppercase()
+            };
+            let tag_brush = if is_whatsapp {
+                &green_brush
+            } else if is_antigravity {
+                &red_brush
+            } else {
+                &muted_brush
+            };
             draw_text(
                 dc,
-                "[Alt+R]",
+                &tag_label,
                 &hint_fmt,
-                &green_brush,
+                tag_brush,
                 hint_rr.rect.left,
                 hint_rr.rect.top,
                 hint_rr.rect.right,
@@ -496,9 +545,9 @@ impl NotificationEngine {
 
             // Expanded inline reply box + [ENTER ↵] badge (smooth height & fade-in)
             if reply_p > 0.35 {
-                let box_left = OVERLAY_X + 14.0;
+                let box_left = ox + 14.0;
                 let box_top = oy + 74.0;
-                let box_right = OVERLAY_X + OVERLAY_W - 14.0;
+                let box_right = ox + ow - 14.0;
                 let box_bottom = (box_top + 38.0).min(oy + h - 8.0);
                 if box_bottom > box_top + 12.0 {
                     let input_rr = D2D1_ROUNDED_RECT {

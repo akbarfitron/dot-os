@@ -5,6 +5,19 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.1 — 29 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.1.exe`
+
+### Perbaikan & Fitur Notifikasi
+- **Perbaikan Total Bug Notifikasi Windows Hilang (`QUNS_BUSY` / Auto-DND):**
+  - Ukuran layer overlay kini dikurangi `1px` tak kasat mata (`phys_h - 1`) sehingga Windows Shell tidak lagi salah mendeteksi DOTS.OS sebagai aplikasi fullscreen (`QUNS_BUSY`) yang memblokir semua notifikasi (WhatsApp Web, Antigravity, dll.).
+- **Penangkap Notifikasi Universal Windows 11 (UI Automation) — Khusus DOTS.OS Tanpa Dobel:**
+  - `src/shell/wa_listener.rs` kini menangkap semua notifikasi Windows 11 (WhatsApp Web di Chrome/Brave/Edge, Antigravity, Discord, dll.) lewat `IUIAutomation` pada `Windows.UI.Core.CoreWindow` (anti-cheat safe, tanpa DLL injection) dan langsung menyembunyikan banner bawaan Windows agar tidak muncul dobel.
+- **Posisi Toast DOTS.OS Dikunci di Tengah Atas (Top-Center):**
+  - Semua toast notifikasi masuk kini muncul rapi di **Tengah Atas** (tepat di bawah Notch di desktop, atau di tengah atas saat game fullscreen), lengkap dengan ring warna hijau untuk WhatsApp (`[Alt+R]`), merah `#D71921` untuk Antigravity, dan ikon SVG asli aplikasi.
+
+---
+
 ## v1.2.0 — 29 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.2.0.exe`
 

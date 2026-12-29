@@ -839,7 +839,7 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
                 notes_app.render(dc, &gpu.fonts);
                 alt_tab.render(dc, &gpu.fonts, &svgs, &thumbs);
                 notifications.render_drawer(dc, &gpu.fonts, &svgs, screen_w);
-                notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs);
+                notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs, screen_w, false);
                 volume_osd.render(dc, &gpu.fonts, &svgs, notch.open);
                 spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
                 lockscreen.render(dc, &gpu.fonts, &svgs, screen_w, screen_h, &time_hm, &date_line);
@@ -891,13 +891,16 @@ fn main() {
     let mut ui_scale = cfg.ui_scale.clamp(0.75, 1.50);
     let (mut screen_w, mut screen_h) = logical_dims(phys_w, phys_h, ui_scale);
 
+    // Keep overlay height 1px shorter than full monitor height so Windows Shell NEVER classifies
+    // DOTS.OS as a fullscreen app (`QUNS_BUSY` / Auto-DND) that suppresses all Windows notifications!
+    let overlay_h = phys_h.saturating_sub(1).max(1);
     let mut surface = match OverlaySurface::new(
         &gpu,
         "NothingDesktopOS_Overlay_v1",
         0,
         0,
         phys_w,
-        phys_h,
+        overlay_h,
         true,
     ) {
         Ok(s) => s,
@@ -913,7 +916,7 @@ fn main() {
         0,
         0,
         phys_w,
-        phys_h,
+        overlay_h,
         true,
     )
     .ok();
@@ -2292,10 +2295,15 @@ fn main() {
             break;
         }
 
-        // 2b. Drain live background WhatsApp notifications
+        // 2b. Drain live background Windows 11 & WhatsApp notifications (UIA universal capture)
         while let Ok(wa_msg) = wa_rx.try_recv() {
             notifications.push_toast(
-                Toast::whatsapp(&wa_msg.sender, &wa_msg.body),
+                Toast::incoming(
+                    &wa_msg.app_name,
+                    &wa_msg.sender,
+                    &wa_msg.body,
+                    &wa_msg.icon_svg,
+                ),
                 fullscreen_game_now,
             );
             surface.ensure_topmost();
@@ -2381,9 +2389,10 @@ fn main() {
                 let (lw, lh) = logical_dims(phys_w, phys_h, ui_scale);
                 screen_w = lw;
                 screen_h = lh;
-                surface.set_rect(0, 0, phys_w, phys_h);
+                let overlay_h = phys_h.saturating_sub(1).max(1);
+                surface.set_rect(0, 0, phys_w, overlay_h);
                 if let Some(ws) = widget_surface.as_mut() {
-                    ws.set_rect(0, 0, phys_w, phys_h);
+                    ws.set_rect(0, 0, phys_w, overlay_h);
                 }
                 sync_all_logical_sizes(
                     screen_w,
@@ -2888,7 +2897,13 @@ fn main() {
                 calc_app.render(dc, &gpu.fonts);
                 notes_app.render(dc, &gpu.fonts);
                 alt_tab.render(dc, &gpu.fonts, &svgs, &thumbs);
-                notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs);
+                notifications.render_gaming_top_left(
+                    dc,
+                    &gpu.fonts,
+                    &svgs,
+                    screen_w,
+                    fullscreen_game,
+                );
                 volume_osd.render(dc, &gpu.fonts, &svgs, notch.open);
                 spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
                 lockscreen.render(
