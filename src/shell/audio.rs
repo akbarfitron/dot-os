@@ -1,10 +1,13 @@
 //! Native Windows Core Audio Output Device Enumerator, 1-Click Switcher (`IPolicyConfig`),
 //! and Master Volume Controller (`IAudioEndpointVolume`).
 
-use windows::core::{GUID, HRESULT, HSTRING, PCWSTR};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR};
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    eConsole, eRender, AudioSessionStateActive, AudioSessionStateExpired, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED,
@@ -13,6 +16,11 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
     REG_VALUE_TYPE,
 };
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+
+use crate::shell::alt_tab::map_exe_and_title_to_svg;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioDevice {
@@ -267,6 +275,253 @@ pub fn toggle_master_mute() -> (u8, bool) {
         }
     }
     (75, false)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppAudioSession {
+    pub pid: u32,
+    pub name: String,
+    pub icon_svg: &'static str,
+    pub volume_pct: u8,
+    pub muted: bool,
+    pub active: bool,
+}
+
+fn process_exe_name_by_pid(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        if !ok || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        full.rsplit('\\').next().map(|s| s.to_string())
+    }
+}
+
+fn pretty_app_name_from_exe(exe: &str) -> String {
+    let stem = exe
+        .strip_suffix(".exe")
+        .or_else(|| exe.strip_suffix(".EXE"))
+        .unwrap_or(exe);
+    match stem.to_lowercase().as_str() {
+        "chrome" => "Google Chrome".to_string(),
+        "msedge" => "Microsoft Edge".to_string(),
+        "brave" => "Brave".to_string(),
+        "firefox" => "Firefox".to_string(),
+        "spotify" => "Spotify".to_string(),
+        "discord" => "Discord".to_string(),
+        "valorant-win64-shipping" | "valorant" => "VALORANT".to_string(),
+        "obs64" | "obs32" => "OBS Studio".to_string(),
+        "vlc" => "VLC Media".to_string(),
+        "whatsapp" => "WhatsApp".to_string(),
+        "telegram" => "Telegram".to_string(),
+        "steam" => "Steam".to_string(),
+        other => {
+            let mut chs = other.chars();
+            match chs.next() {
+                Some(c) => format!("{}{}", c.to_uppercase(), chs.as_str()),
+                None => "App".to_string(),
+            }
+        }
+    }
+}
+
+/// Enumerates active per-application WASAPI audio sessions on the default render output device.
+/// Deduplicates multiple sessions per app, prioritizes actively playing sessions, and returns up to 12.
+pub fn list_active_app_sessions() -> Vec<AppAudioSession> {
+    let mut out: Vec<AppAudioSession> = Vec::new();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(enm): windows::core::Result<IMMDeviceEnumerator> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return out;
+        };
+        let Ok(dev) = enm.GetDefaultAudioEndpoint(eRender, eConsole) else {
+            return out;
+        };
+        let Ok(mgr): windows::core::Result<IAudioSessionManager2> = dev.Activate(CLSCTX_ALL, None) else {
+            return out;
+        };
+        let Ok(ses_enum) = mgr.GetSessionEnumerator() else {
+            return out;
+        };
+        let count = ses_enum.GetCount().unwrap_or(0);
+        for i in 0..count {
+            let Ok(ctrl) = ses_enum.GetSession(i) else {
+                continue;
+            };
+            let state = ctrl.GetState().unwrap_or(AudioSessionStateExpired);
+            if state == AudioSessionStateExpired {
+                continue;
+            }
+            let Ok(ctrl2): windows::core::Result<IAudioSessionControl2> = ctrl.cast() else {
+                continue;
+            };
+            if ctrl2.IsSystemSoundsSession() == HRESULT(0) {
+                continue;
+            }
+            let pid = ctrl2.GetProcessId().unwrap_or(0);
+            if pid == 0 {
+                continue;
+            }
+            let Some(exe) = process_exe_name_by_pid(pid) else {
+                continue;
+            };
+            let Ok(vol): windows::core::Result<ISimpleAudioVolume> = ctrl.cast() else {
+                continue;
+            };
+            let scalar = vol.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0);
+            let muted = vol.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            let pct = (scalar * 100.0).round() as u8;
+            let active = state == AudioSessionStateActive;
+            let name = pretty_app_name_from_exe(&exe);
+            let icon_svg = map_exe_and_title_to_svg(&exe, &name);
+
+            if let Some(existing) = out.iter_mut().find(|s| s.name.eq_ignore_ascii_case(&name)) {
+                if active && !existing.active {
+                    existing.pid = pid;
+                    existing.active = true;
+                    existing.volume_pct = pct;
+                    existing.muted = muted;
+                }
+            } else {
+                out.push(AppAudioSession {
+                    pid,
+                    name,
+                    icon_svg,
+                    volume_pct: pct,
+                    muted,
+                    active,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| a.name.cmp(&b.name)));
+    out.truncate(12);
+    out
+}
+
+/// Sets the WASAPI `ISimpleAudioVolume` level (`0..=100`) for all audio sessions owned by `pid`
+/// (or sharing the same pretty app name, so multi-process apps like Chrome/Discord stay in sync).
+pub fn set_app_session_volume(pid: u32, pct: u8) -> bool {
+    let clamped = pct.min(100);
+    let scalar = clamped as f32 / 100.0;
+    let target_name = process_exe_name_by_pid(pid).map(|e| pretty_app_name_from_exe(&e));
+    let mut updated = false;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(enm): windows::core::Result<IMMDeviceEnumerator> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return false;
+        };
+        let Ok(dev) = enm.GetDefaultAudioEndpoint(eRender, eConsole) else {
+            return false;
+        };
+        let Ok(mgr): windows::core::Result<IAudioSessionManager2> = dev.Activate(CLSCTX_ALL, None) else {
+            return false;
+        };
+        let Ok(ses_enum) = mgr.GetSessionEnumerator() else {
+            return false;
+        };
+        let count = ses_enum.GetCount().unwrap_or(0);
+        for i in 0..count {
+            let Ok(ctrl) = ses_enum.GetSession(i) else { continue };
+            let Ok(ctrl2): windows::core::Result<IAudioSessionControl2> = ctrl.cast() else { continue };
+            let spid = ctrl2.GetProcessId().unwrap_or(0);
+            let matches = spid == pid
+                || target_name.as_ref().is_some_and(|tn| {
+                    process_exe_name_by_pid(spid)
+                        .map(|e| pretty_app_name_from_exe(&e).eq_ignore_ascii_case(tn))
+                        .unwrap_or(false)
+                });
+            if matches {
+                if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                    let _ = vol.SetMute(clamped == 0, std::ptr::null());
+                    if vol.SetMasterVolume(scalar, std::ptr::null()).is_ok() {
+                        updated = true;
+                    }
+                }
+            }
+        }
+    }
+    updated
+}
+
+/// Toggles mute on all WASAPI audio sessions matching `pid`/app name. Returns the new mute state.
+pub fn toggle_app_session_mute(pid: u32) -> Option<bool> {
+    let target_name = process_exe_name_by_pid(pid).map(|e| pretty_app_name_from_exe(&e));
+    let mut next_muted: Option<bool> = None;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enm: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let dev = enm.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let mgr: IAudioSessionManager2 = dev.Activate(CLSCTX_ALL, None).ok()?;
+        let ses_enum = mgr.GetSessionEnumerator().ok()?;
+        let count = ses_enum.GetCount().unwrap_or(0);
+        for i in 0..count {
+            let Ok(ctrl) = ses_enum.GetSession(i) else { continue };
+            let Ok(ctrl2): windows::core::Result<IAudioSessionControl2> = ctrl.cast() else { continue };
+            let spid = ctrl2.GetProcessId().unwrap_or(0);
+            let matches = spid == pid
+                || target_name.as_ref().is_some_and(|tn| {
+                    process_exe_name_by_pid(spid)
+                        .map(|e| pretty_app_name_from_exe(&e).eq_ignore_ascii_case(tn))
+                        .unwrap_or(false)
+                });
+            if matches {
+                if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                    let target = *next_muted.get_or_insert_with(|| {
+                        !vol.GetMute().map(|b| b.as_bool()).unwrap_or(false)
+                    });
+                    let _ = vol.SetMute(target, std::ptr::null());
+                }
+            }
+        }
+    }
+    next_muted
+}
+
+/// Resets all active per-app WASAPI sessions to 100% unmuted.
+pub fn reset_all_app_volumes() -> bool {
+    let mut any = false;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(enm): windows::core::Result<IMMDeviceEnumerator> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        else {
+            return false;
+        };
+        let Ok(dev) = enm.GetDefaultAudioEndpoint(eRender, eConsole) else {
+            return false;
+        };
+        let Ok(mgr): windows::core::Result<IAudioSessionManager2> = dev.Activate(CLSCTX_ALL, None) else {
+            return false;
+        };
+        let Ok(ses_enum) = mgr.GetSessionEnumerator() else {
+            return false;
+        };
+        let count = ses_enum.GetCount().unwrap_or(0);
+        for i in 0..count {
+            let Ok(ctrl) = ses_enum.GetSession(i) else { continue };
+            if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                let _ = vol.SetMute(false, std::ptr::null());
+                if vol.SetMasterVolume(1.0, std::ptr::null()).is_ok() {
+                    any = true;
+                }
+            }
+        }
+    }
+    any
 }
 
 #[cfg(test)]

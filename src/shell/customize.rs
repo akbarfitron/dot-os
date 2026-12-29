@@ -91,6 +91,7 @@ pub enum CustomizeAction {
     SetLockClockStyle(LockClockStyle),
     SetLanguage(Language),
     SetDockOpacity(f32),
+    SetUiScale(f32),
     ApplyAtlasTweaks,
     RestoreWindowsDefaults,
     ApplySingleTweak(TweakId),
@@ -127,8 +128,10 @@ pub struct CustomizeStudio {
     pub lock_clock_style: LockClockStyle,
     pub lang: Language,
     pub dock_opacity: f32,
+    pub ui_scale: f32,
     pub status_line: String,
     pub dragging_opacity: bool,
+    pub dragging_scale: bool,
     pub dragging_window: bool,
     window_pos: Option<(f32, f32)>,
     drag_offset: (f32, f32),
@@ -154,8 +157,10 @@ impl CustomizeStudio {
             lock_clock_style: cfg.lockscreen_clock,
             lang: cfg.language,
             dock_opacity: cfg.dock_opacity,
+            ui_scale: cfg.ui_scale.clamp(0.75, 1.50),
             status_line: "Siap — perubahan langsung aktif & tersimpan otomatis.".to_string(),
             dragging_opacity: false,
+            dragging_scale: false,
             dragging_window: false,
             window_pos: None,
             drag_offset: (0.0, 0.0),
@@ -178,6 +183,7 @@ impl CustomizeStudio {
             self.last_ram_poll = Instant::now();
         } else {
             self.dragging_opacity = false;
+            self.dragging_scale = false;
             self.dragging_window = false;
             self.hovered_zone = None;
         }
@@ -194,6 +200,7 @@ impl CustomizeStudio {
     pub fn close(&mut self) {
         self.open = false;
         self.dragging_opacity = false;
+        self.dragging_scale = false;
         self.dragging_window = false;
         self.hovered_zone = None;
         self.anim.set_target(0.0);
@@ -216,11 +223,12 @@ impl CustomizeStudio {
 
     pub fn on_mouse_up(&mut self) {
         self.dragging_opacity = false;
+        self.dragging_scale = false;
         self.dragging_window = false;
     }
 
     pub fn is_dragging(&self) -> bool {
-        self.dragging_window || self.dragging_opacity
+        self.dragging_window || self.dragging_opacity || self.dragging_scale
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -267,6 +275,24 @@ impl CustomizeStudio {
         self.active_section = 2;
         self.status_line = format!("Transparansi Dock Glass: {:.0}%", self.dock_opacity * 100.0);
         CustomizeAction::SetDockOpacity(self.dock_opacity)
+    }
+
+    fn apply_ui_scale_x(&mut self, x: f32) -> CustomizeAction {
+        let (px, _, pw, _) = self.panel_rect();
+        let cx = px + 210.0;
+        let cw = pw - 234.0;
+        let pct = ((x - cx) / cw).clamp(0.0, 1.0);
+        // Snap cleanly to 5% increments across 75%..=150%
+        let raw = 0.75 + pct * 0.75;
+        let snapped = ((raw * 20.0).round() / 20.0).clamp(0.75, 1.50);
+        self.ui_scale = snapped;
+        self.active_section = 2;
+        self.status_line = format!(
+            "{} {:.0}%",
+            tr(self.lang, "Skala Ukuran UI:", "Global UI Scale:"),
+            snapped * 100.0
+        );
+        CustomizeAction::SetUiScale(snapped)
     }
 
     fn hit_hover_zone(&self, x: f32, y: f32) -> Option<u8> {
@@ -328,6 +354,15 @@ impl CustomizeStudio {
                 let idx = (((x - cx) / (cw / 3.0)) as usize).min(2);
                 return Some(50 + idx as u8);
             }
+            if y >= py + 322.0 && y <= py + 344.0 && x >= cx + cw - 154.0 {
+                let rel = ((x - (cx + cw - 154.0)) / 52.0) as usize;
+                if rel < 3 {
+                    return Some(81 + rel as u8); // 100%, 125%, 150% presets
+                }
+            }
+            if y >= py + 346.0 && y <= py + 378.0 {
+                return Some(80); // global UI scale slider
+            }
             if y >= py + ph - 98.0 && y <= py + ph - 54.0 {
                 return Some(if x < cx + cw * 0.5 { 60 } else { 61 });
             }
@@ -348,6 +383,9 @@ impl CustomizeStudio {
         }
         if self.dragging_opacity && self.open && self.active_section != 0 {
             act = self.apply_opacity_x(x);
+            dirty = true;
+        } else if self.dragging_scale && self.open && self.active_section != 0 {
+            act = self.apply_ui_scale_x(x);
             dirty = true;
         }
         let next = self.hit_hover_zone(x, y);
@@ -482,7 +520,25 @@ impl CustomizeStudio {
             self.status_line = format!("Jam Layar Kunci diubah ke {style:?}.");
             return CustomizeAction::SetLockClockStyle(style);
         }
-        // Row 4: Atlas Optimizer Buttons (y: py+ph-98..py+ph-54)
+        // Row 4a: Quick UI Scale Preset Pills (`100%` | `125%` | `150%`)
+        if y >= py + 322.0 && y <= py + 344.0 && x >= cx + cw - 154.0 && x <= cx + cw {
+            let idx = (((x - (cx + cw - 154.0)) / 52.0) as usize).min(2);
+            let preset = [1.00_f32, 1.25_f32, 1.50_f32][idx];
+            self.ui_scale = preset;
+            self.active_section = 2;
+            self.status_line = format!(
+                "{} {:.0}%",
+                tr(self.lang, "Skala Ukuran UI:", "Global UI Scale:"),
+                preset * 100.0
+            );
+            return CustomizeAction::SetUiScale(preset);
+        }
+        // Row 4b: Global UI Scale Slider (y: py+346..py+378, 75%..=150%)
+        if x >= cx && x <= cx + cw && y >= py + 346.0 && y <= py + 378.0 {
+            self.dragging_scale = true;
+            return self.apply_ui_scale_x(x);
+        }
+        // Row 5: Atlas Optimizer Buttons (y: py+ph-98..py+ph-54)
         if x >= cx && x <= cx + cw && y >= py + ph - 98.0 && y <= py + ph - 54.0 {
             self.active_section = 4;
             if x < cx + cw * 0.5 {
@@ -1262,18 +1318,40 @@ impl CustomizeStudio {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
 
-                    let h4: Vec<u16> = "04 · OPTIMIZER RAM ALA ATLAS OS (100% REVERSIBLE)"
-                        .encode_utf16()
-                        .collect();
+                    let h4: Vec<u16> = format!(
+                        "04 · {} ({:.0}%)",
+                        tr(self.lang, "SKALA UKURAN UI", "GLOBAL UI SCALE"),
+                        self.ui_scale * 100.0
+                    )
+                    .encode_utf16()
+                    .collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &h4,
                         &hfmt,
                         &D2D_RECT_F {
                             left: cx,
-                            top: py + 328.0,
+                            top: py + 324.0,
+                            right: cx + cw - 160.0,
+                            bottom: py + 342.0,
+                        },
+                        if self.active_section == 2 || self.dragging_scale { &red } else { &white },
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+
+                    let h5: Vec<u16> = "05 · OPTIMIZER RAM ALA ATLAS OS (100% REVERSIBLE)"
+                        .encode_utf16()
+                        .collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &h5,
+                        &hfmt,
+                        &D2D_RECT_F {
+                            left: cx,
+                            top: py + 392.0,
                             right: cx + cw,
-                            bottom: py + 346.0,
+                            bottom: py + 410.0,
                         },
                         if self.active_section == 4 { &red } else { &white },
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -1522,8 +1600,89 @@ impl CustomizeStudio {
                     }
                 }
 
+                // Row 4: Quick Preset Pills (`100%`, `125%`, `150%`) + Global UI Scale Slider (`75%..=150%`)
+                let presets = [(1.00_f32, "100%"), (1.25_f32, "125%"), (1.50_f32, "150%")];
+                let pfmt = fonts.format(FONT_MONO, 9.0, true, true).ok();
+                for (pi, (val, lbl)) in presets.iter().enumerate() {
+                    let px_btn = cx + cw - 154.0 + pi as f32 * 52.0;
+                    let pr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: px_btn,
+                            top: py + 323.0,
+                            right: px_btn + 48.0,
+                            bottom: py + 342.0,
+                        },
+                        radiusX: 9.5,
+                        radiusY: 9.5,
+                    };
+                    let act = (self.ui_scale - *val).abs() < 0.025;
+                    let hov = self.hovered_zone == Some(81 + pi as u8);
+                    dc.FillRoundedRectangle(&pr, if act { &white } else if hov { &card_hover } else { &card });
+                    dc.DrawRoundedRectangle(&pr, if act { &red } else if hov { &hover_border } else { &border }, if act { 1.3 } else { 0.8 }, None);
+                    if let Some(ref fmt) = pfmt {
+                        let pu: Vec<u16> = lbl.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(dc, &pu, fmt, &pr.rect, if act { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    }
+                }
+
+                let sc_tr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx,
+                        top: py + 346.0,
+                        right: cx + cw,
+                        bottom: py + 378.0,
+                    },
+                    radiusX: 16.0,
+                    radiusY: 16.0,
+                };
+                let sc_hov = self.hovered_zone == Some(80) || self.dragging_scale;
+                dc.FillRoundedRectangle(&sc_tr, if sc_hov { &card_hover } else { &card });
+                let hint = if self.ui_scale <= 0.90 {
+                    "COMPACT"
+                } else if self.ui_scale <= 1.12 {
+                    "1080P STANDAR"
+                } else if self.ui_scale <= 1.35 {
+                    "2K / 1440P"
+                } else {
+                    "4K / BESAR"
+                };
+                let sc_lbl = format!("SKALA UI  {:.0}%  ·  {hint}", self.ui_scale * 100.0);
+                let sc_u16: Vec<u16> = sc_lbl.encode_utf16().collect();
+                if let Some(ref fmt) = mfmt_center {
+                    ID2D1RenderTarget::DrawText(dc, &sc_u16, fmt, &sc_tr.rect, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                }
+                let sc_norm = ((self.ui_scale - 0.75) / 0.75).clamp(0.0, 1.0);
+                if sc_norm > 0.01 {
+                    let fill_w = sc_norm * cw;
+                    let clip_r = D2D_RECT_F {
+                        left: cx,
+                        top: py + 346.0,
+                        right: cx + fill_w,
+                        bottom: py + 378.0,
+                    };
+                    dc.PushAxisAlignedClip(&clip_r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    let sc_fg = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: cx,
+                            top: py + 346.0,
+                            right: cx + fill_w.max(32.0),
+                            bottom: py + 378.0,
+                        },
+                        radiusX: 16.0,
+                        radiusY: 16.0,
+                    };
+                    dc.FillRoundedRectangle(&sc_fg, &white);
+                    if let Some(ref fmt) = mfmt_center {
+                        ID2D1RenderTarget::DrawText(dc, &sc_u16, fmt, &sc_tr.rect, &black, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    }
+                    dc.PopAxisAlignedClip();
+                }
+                if sc_hov {
+                    dc.DrawRoundedRectangle(&sc_tr, &hover_border, 1.2, None);
+                }
+
                 // Atlas Optimizer Summary + Apply / Restore Buttons
-                if let Ok(sfmt) = fonts.format(FONT_SANS, 11.5, false, false) {
+                if let Ok(sfmt) = fonts.format(FONT_SANS, 11.0, false, false) {
                     let info: Vec<u16> = "Matikan Windows Widgets/WebView2, Copilot & Background Apps secara aman\ndengan backup otomatis di %APPDATA%\\NothingDesktopOS\\optimizer-backup.json.".encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
@@ -1531,9 +1690,9 @@ impl CustomizeStudio {
                         &sfmt,
                         &D2D_RECT_F {
                             left: cx,
-                            top: py + 354.0,
+                            top: py + 414.0,
                             right: cx + cw,
-                            bottom: py + 412.0,
+                            bottom: py + 462.0,
                         },
                         &muted,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -1847,6 +2006,19 @@ mod tests {
         assert!(matches!(drag_act, CustomizeAction::SetDockOpacity(v) if v > 0.85));
         studio.on_mouse_up();
         assert!(!studio.dragging_opacity);
+
+        // Global UI Scale slider & quick preset pill (125% for 2K)
+        let sc_act = studio.hit_test_click(cx + cw - 80.0, py + 332.0);
+        assert_eq!(sc_act, CustomizeAction::SetUiScale(1.25));
+        assert!((studio.ui_scale - 1.25).abs() < 0.01);
+        let sc_drag_start = studio.hit_test_click(cx + cw * 0.5, py + 362.0);
+        assert!(matches!(sc_drag_start, CustomizeAction::SetUiScale(_)));
+        assert!(studio.dragging_scale);
+        let (sc_dirty, sc_drag_act) = studio.on_mouse_move(cx + cw, py + 362.0);
+        assert!(sc_dirty);
+        assert_eq!(sc_drag_act, CustomizeAction::SetUiScale(1.50));
+        studio.on_mouse_up();
+        assert!(!studio.dragging_scale);
 
         // Switching back to `Profil & RAM` (item 0) works cleanly
         let _ = studio.hit_test_click(px + 60.0, py + 108.0 + 16.0);

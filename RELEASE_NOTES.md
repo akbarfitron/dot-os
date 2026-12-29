@@ -5,6 +5,21 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.0 — 29 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.0.exe`
+
+### Fitur Baru
+- **182 Ikon Aplikasi & Sistem Gaya *Solid Fill* Asli (+80 Ikon Baru):**
+  - Menambahkan **20 ikon bawaan Windows & Microsoft 365** (`Edge`, `Word`, `Excel`, `PowerPoint`, `OneNote`, `Teams`, `Outlook`, `OneDrive`, `Paint`, `Command Prompt`, `Registry`, `Clipboard`, `Camera`, `Clock`, `Voice Recorder`, `Mail`, `Task View`, `Windows Backup`, `Snipping`, `Sticky Notes`) + **60 ikon software populer** (`Spotify`, `Telegram`, `Zoom`, `Slack`, `VS Code`, `Cursor`, `OBS Studio`, `DaVinci Resolve`, `CapCut`, `Figma`, `Notion`, `Obsidian`, `Roblox`, `Minecraft`, `Epic Games`, `Battle.net`, `EA`, `Ubisoft`, `GOG`, `VLC`, `7-Zip`, `qBittorrent`, `Git`, `Docker`, `Postman`, `JetBrains`, `Android Studio`, `Unity`, `Unreal Engine`, `Canva`, `Audacity`, `FL Studio`, `Ableton`, dll.) — 100% solid-fill asli.
+- **Per-App Active Volume Mixer (WASAPI) + Dropdown Multi-Output Tanpa Batas (Notch → Tab `AUDIO`):**
+  - Pil output aktif kini bisa diklik untuk membuka **dropdown scrollable** yang mendukung **1 sampai 10+ perangkat output** (Headset, Speaker, HDMI/Monitor, Bluetooth, DAC/Interface) tanpa terpotong.
+  - Menambahkan **Per-App Active Volume Mixer** berbasis Windows WASAPI (`ISimpleAudioVolume`): setiap aplikasi yang sedang aktif memutar suara (Chrome, Spotify, Discord, Valorant, dll.) punya **slider volume sendiri**, **1-klik mute pada ikon aplikasi** (berubah merah `#D71921`), titik indikator hijau saat aktif, scroll roda mouse `±5%`, serta tombol **`RESET 100%`**.
+- **Pengatur Skala Ukuran Seluruh UI (1 Slider Global `75% – 150%`):**
+  - Menambahkan 1 slider **`04 · SKALA UKURAN UI`** di **Setelan (Customize Studio)** lengkap dengan tombol cepat **`100%` (1080p)**, **`125%` (2K / 1440p)**, dan **`150%` (4K)**.
+  - Mengubah ukuran seluruh antarmuka DOTS.OS (Menu Bar, Dock, Notch, Spotlight, Setelan, Widget, Alt+Tab, Toast) secara tajam & proporsional lewat transformasi Direct2D, langsung tersimpan otomatis di `config.json`.
+
+---
+
 ## v1.1.7 — 28 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.1.7.exe`
 

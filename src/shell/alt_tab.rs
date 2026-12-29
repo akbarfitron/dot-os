@@ -636,15 +636,137 @@ pub fn map_exe_and_title_to_svg(exe_lower: &str, title: &str) -> &'static str {
     } else if exe.contains("wsl") || exe.contains("ubuntu") {
         "wsl"
     } else if exe.contains("spotify") {
-        "music"
+        "spotify"
+    } else if exe.contains("telegram") {
+        "telegram"
+    } else if exe.contains("zoom") {
+        "zoom"
+    } else if exe.contains("slack") {
+        "slack"
+    } else if exe.contains("messenger") {
+        "messenger"
+    } else if exe.contains("signal") {
+        "signal"
+    } else if exe.contains("msedge") {
+        "microsoft_edge"
+    } else if exe.contains("opera") {
+        "opera_gx"
+    } else if exe.contains("arc.exe") {
+        "arc_browser"
+    } else if exe.contains("vivaldi") {
+        "vivaldi"
+    } else if exe.contains("thunderbird") {
+        "thunderbird"
+    } else if exe.contains("notion") {
+        "notion"
+    } else if exe.contains("obsidian") {
+        "obsidian"
+    } else if exe.contains("evernote") {
+        "evernote"
+    } else if exe.contains("todoist") {
+        "todoist"
+    } else if exe.contains("anydesk") {
+        "anydesk"
+    } else if exe.contains("dropbox") {
+        "dropbox"
+    } else if exe.contains("code.exe") || exe.contains("vscode") {
+        "vscode"
+    } else if exe.contains("devenv") {
+        "visual_studio"
+    } else if exe.contains("cursor.exe") {
+        "cursor_ide"
+    } else if exe.contains("idea64") || exe.contains("intellij") {
+        "intellij"
+    } else if exe.contains("studio64") {
+        "android_studio"
+    } else if exe.contains("docker") {
+        "docker"
+    } else if exe.contains("postman") {
+        "postman"
+    } else if exe.contains("githubdesktop") {
+        "github_desktop"
+    } else if exe.contains("sublime_text") {
+        "sublime_text"
+    } else if exe.contains("notepad++") {
+        "notepad_pp"
+    } else if exe.contains("obs64") || exe.contains("obs32") {
+        "obs_studio"
+    } else if exe.contains("resolve.exe") {
+        "davinci_resolve"
+    } else if exe.contains("audacity") {
+        "audacity"
+    } else if exe.contains("canva") {
+        "canva"
+    } else if exe.contains("gimp") {
+        "gimp"
+    } else if exe.contains("inkscape") {
+        "inkscape"
+    } else if exe.contains("krita") {
+        "krita"
+    } else if exe.contains("unity") {
+        "unity"
+    } else if exe.contains("unrealeditor") {
+        "unreal_engine"
+    } else if exe.contains("epicgameslauncher") {
+        "epic_games"
+    } else if exe.contains("eadesktop") {
+        "ea_app"
+    } else if exe.contains("battle.net") {
+        "battlenet"
+    } else if exe.contains("upc.exe") || exe.contains("ubisoft") {
+        "ubisoft"
+    } else if exe.contains("roblox") {
+        "roblox"
+    } else if exe.contains("minecraft") {
+        "minecraft"
+    } else if exe.contains("twitch") {
+        "twitch"
+    } else if exe.contains("radeonsoftware") || exe.contains("amd") {
+        "amd_adrenalin"
+    } else if exe.contains("msiafterburner") {
+        "msi_afterburner"
+    } else if exe.contains("lghub") {
+        "logitech_ghub"
+    } else if exe.contains("razer") {
+        "razer_synapse"
+    } else if exe.contains("icue") {
+        "corsair_icue"
+    } else if exe.contains("qbittorrent") {
+        "qbittorrent"
+    } else if exe.contains("bitwarden") {
+        "bitwarden"
+    } else if exe.contains("1password") {
+        "onepassword"
+    } else if exe.contains("nordvpn") {
+        "nordvpn"
+    } else if exe.contains("protonvpn") {
+        "protonvpn"
+    } else if exe.contains("stremio") {
+        "stremio"
+    } else if exe.contains("winword") {
+        "microsoft_word"
+    } else if exe.contains("excel") {
+        "microsoft_excel"
+    } else if exe.contains("powerpnt") {
+        "microsoft_powerpoint"
+    } else if exe.contains("onenote") {
+        "microsoft_onenote"
+    } else if exe.contains("ms-teams") || exe.contains("teams.exe") {
+        "microsoft_teams"
+    } else if exe.contains("outlook") {
+        "microsoft_outlook"
+    } else if exe.contains("onedrive") {
+        "microsoft_onedrive"
+    } else if exe == "mspaint.exe" {
+        "paint"
+    } else if exe.contains("cmd.exe") {
+        "command_prompt"
     } else if exe.contains("steam") {
         "steam"
     } else if exe.contains("rockstar") {
         "rockstar"
     } else if exe.contains("xbox") {
         "xbox"
-    } else if exe.contains("obs64") || exe.contains("obs32") {
-        "video"
     } else if exe.contains("vlc") {
         "vlc_media"
     } else if exe.contains("nvidia") || exe.contains("nvcontainer") || exe.contains("nvcplui") {
@@ -662,16 +784,16 @@ pub fn map_exe_and_title_to_svg(exe_lower: &str, title: &str) -> &'static str {
     } else if exe.contains("snipping") || exe.contains("screenclip") {
         "snipping_tool"
     } else if exe.contains("soundrecorder") {
-        "recorder"
-    } else if exe.contains("photos") || exe == "mspaint.exe" {
+        "sound_recorder"
+    } else if exe.contains("photos") {
         "gallery"
-    } else if exe.contains("outlook") || exe.contains("calendar") {
+    } else if exe.contains("calendar") {
         "calendar"
     } else if exe.contains("notepad") {
         "notes"
     } else if exe.contains("calc") {
         "calculator"
-    } else if exe.contains("explorer") || exe.contains("onedrive") {
+    } else if exe.contains("explorer") {
         "files"
     } else if exe.contains("winstore") {
         "microsoft_store"

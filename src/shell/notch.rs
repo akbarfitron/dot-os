@@ -23,12 +23,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
 };
 
-use crate::config::{tr, FontMode, Language, COLOR_NOTHING_RED};
+use crate::config::{tr, FontMode, Language, COLOR_NOTHING_RED, COLOR_WHATSAPP_GREEN};
 use crate::gpu::{hex_color, FontPalette, SvgIconCache, FONT_MONO, FONT_NDOT, FONT_SANS};
 use crate::motion::Spring1D;
 use crate::shell::audio::{
-    get_master_volume_pct, list_output_devices, set_default_output_device, set_master_volume_pct,
-    AudioDevice,
+    get_master_volume_pct, list_active_app_sessions, list_output_devices, reset_all_app_volumes,
+    set_app_session_volume, set_default_output_device, set_master_volume_pct,
+    toggle_app_session_mute, AppAudioSession, AudioDevice,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,10 +108,18 @@ pub struct NotchPopover {
     pub recording: bool,
     pub record_secs: f32,
     pub audio_devices: Vec<AudioDevice>,
+    pub app_sessions: Vec<AppAudioSession>,
+    pub output_dropdown_open: bool,
+    pub output_scroll: usize,
+    pub app_scroll: usize,
     pub volume_pct: u8,
     pub dragging_volume: bool,
+    pub dragging_app_pid: Option<u32>,
     pub hovered_tab: Option<NotchTab>,
+    pub hovered_output_header: bool,
+    pub hovered_reset_apps: bool,
     pub hovered_device: Option<usize>,
+    pub hovered_app: Option<usize>,
     pub hovered_btn: Option<u8>,
     pub hovered_power: Option<PowerAction>,
     pub pending_power: Option<PowerAction>,
@@ -138,10 +147,18 @@ impl NotchPopover {
             recording: false,
             record_secs: 0.0,
             audio_devices: Vec::new(),
+            app_sessions: Vec::new(),
+            output_dropdown_open: false,
+            output_scroll: 0,
+            app_scroll: 0,
             volume_pct: 75,
             dragging_volume: false,
+            dragging_app_pid: None,
             hovered_tab: None,
+            hovered_output_header: false,
+            hovered_reset_apps: false,
             hovered_device: None,
+            hovered_app: None,
             hovered_btn: None,
             hovered_power: None,
             pending_power: None,
@@ -209,7 +226,20 @@ impl NotchPopover {
 
     pub fn refresh_audio(&mut self) {
         self.audio_devices = list_output_devices();
+        self.app_sessions = list_active_app_sessions();
         self.volume_pct = get_master_volume_pct();
+        let max_dev_scroll = self.audio_devices.len().saturating_sub(4);
+        if self.output_scroll > max_dev_scroll {
+            self.output_scroll = max_dev_scroll;
+        }
+        let max_app_scroll = self.app_sessions.len().saturating_sub(4);
+        if self.app_scroll > max_app_scroll {
+            self.app_scroll = max_app_scroll;
+        }
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragging_volume || self.dragging_app_pid.is_some()
     }
 
     /// Returns `(icon_svg_stem, pill_text)` for the collapsed Center Notch pill.
@@ -244,8 +274,13 @@ impl NotchPopover {
 
     fn clear_hover(&mut self) {
         self.dragging_volume = false;
+        self.dragging_app_pid = None;
+        self.output_dropdown_open = false;
         self.hovered_tab = None;
+        self.hovered_output_header = false;
+        self.hovered_reset_apps = false;
         self.hovered_device = None;
+        self.hovered_app = None;
         self.hovered_btn = None;
         self.hovered_power = None;
         self.pending_power = None;
@@ -254,6 +289,7 @@ impl NotchPopover {
 
     pub fn on_mouse_up(&mut self) {
         self.dragging_volume = false;
+        self.dragging_app_pid = None;
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -284,7 +320,7 @@ impl NotchPopover {
     pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
         let w = 500.0_f32.min((self.screen_w as f32 - 32.0).max(360.0));
         let h = match self.tab {
-            NotchTab::Audio => 478.0,
+            NotchTab::Audio => 492.0,
             NotchTab::Timer => 342.0,
             NotchTab::Recorder => 330.0,
             NotchTab::Music => 312.0,
@@ -335,7 +371,80 @@ impl NotchPopover {
         pct
     }
 
-    /// Updates hover feedback and drags volume slider smoothly.
+    fn apply_app_volume_x(&mut self, pid: u32, x: f32) -> bool {
+        let (px, _, pw, _) = self.panel_rect();
+        let sl_left = px + 68.0;
+        let sl_w = (pw - 144.0).max(80.0);
+        let pct = (((x - sl_left) / sl_w).clamp(0.0, 1.0) * 100.0).round() as u8;
+        if let Some(sess) = self.app_sessions.iter_mut().find(|s| s.pid == pid) {
+            if sess.volume_pct != pct || sess.muted != (pct == 0) {
+                sess.volume_pct = pct;
+                sess.muted = pct == 0;
+                let _ = set_app_session_volume(pid, pct);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Handles mouse wheel inside the Notch Audio tab:
+    /// - Scrolls the output device list when dropdown is open (supports 1..10+ outputs).
+    /// - Adjusts hovered app volume by +/-5% when pointer is over an app slider, or scrolls the app list.
+    pub fn on_mouse_wheel(&mut self, x: f32, y: f32, delta_step: i8) -> bool {
+        if !self.open || self.tab != NotchTab::Audio {
+            return false;
+        }
+        let (px, py, pw, ph) = self.panel_rect();
+        if x < px || x > px + pw || y < py || y > py + ph {
+            return false;
+        }
+        if self.output_dropdown_open {
+            let max_scroll = self.audio_devices.len().saturating_sub(4);
+            let next = if delta_step > 0 {
+                self.output_scroll.saturating_sub(1)
+            } else {
+                (self.output_scroll + 1).min(max_scroll)
+            };
+            if next != self.output_scroll {
+                self.output_scroll = next;
+                return true;
+            }
+            return false;
+        }
+        // Per-app volume mixer area (y in py+206..py+426)
+        if y >= py + 206.0 && y <= py + 426.0 && !self.app_sessions.is_empty() {
+            let sl_left = px + 68.0;
+            let sl_right = px + pw - 74.0;
+            if x >= sl_left && x <= sl_right {
+                let vis_idx = ((y - (py + 206.0)) / 54.0) as usize;
+                let idx = self.app_scroll + vis_idx;
+                if let Some(sess) = self.app_sessions.get_mut(idx) {
+                    let next_pct = (sess.volume_pct as i16 + (delta_step as i16) * 5).clamp(0, 100) as u8;
+                    if next_pct != sess.volume_pct || sess.muted != (next_pct == 0) {
+                        sess.volume_pct = next_pct;
+                        sess.muted = next_pct == 0;
+                        let pid = sess.pid;
+                        let _ = set_app_session_volume(pid, next_pct);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            let max_scroll = self.app_sessions.len().saturating_sub(4);
+            let next = if delta_step > 0 {
+                self.app_scroll.saturating_sub(1)
+            } else {
+                (self.app_scroll + 1).min(max_scroll)
+            };
+            if next != self.app_scroll {
+                self.app_scroll = next;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Updates hover feedback and drags volume sliders smoothly.
     /// Returns `(needs_redraw, new_volume_pct_if_changed)`.
     pub fn on_mouse_move(&mut self, x: f32, y: f32) -> (bool, Option<u8>) {
         let mut dirty = false;
@@ -344,12 +453,24 @@ impl NotchPopover {
             let pct = self.apply_volume_x(x);
             vol_changed = Some(pct);
             dirty = true;
+        } else if let Some(pid) = self.dragging_app_pid {
+            if self.open && self.tab == NotchTab::Audio {
+                if self.apply_app_volume_x(pid, x) {
+                    dirty = true;
+                }
+            } else {
+                self.dragging_app_pid = None;
+            }
         } else if !self.open {
             self.dragging_volume = false;
+            self.dragging_app_pid = None;
         }
 
         let mut next_tab = None;
+        let mut next_out_hdr = false;
+        let mut next_reset = false;
         let mut next_dev = None;
+        let mut next_app = None;
         let mut next_btn = None;
         let mut next_power = None;
 
@@ -369,11 +490,27 @@ impl NotchPopover {
                 } else {
                     match self.tab {
                         NotchTab::Audio => {
-                            if y >= py + 162.0 && x >= px + 22.0 && x <= px + pw - 22.0 {
-                                let idx = ((y - (py + 162.0)) / 62.0) as usize;
-                                let row_y = py + 162.0 + idx as f32 * 62.0;
-                                if idx < self.audio_devices.len().min(4) && y <= row_y + 54.0 {
-                                    next_dev = Some(idx);
+                            if x >= px + 22.0 && x <= px + pw - 22.0 && y >= py + 130.0 && y <= py + 170.0 {
+                                next_out_hdr = true;
+                            } else if self.output_dropdown_open {
+                                if y >= py + 186.0 && x >= px + 26.0 && x <= px + pw - 32.0 {
+                                    let vis_i = ((y - (py + 186.0)) / 58.0) as usize;
+                                    let row_y = py + 186.0 + vis_i as f32 * 58.0;
+                                    let idx = self.output_scroll + vis_i;
+                                    if vis_i < 4 && idx < self.audio_devices.len() && y <= row_y + 52.0 {
+                                        next_dev = Some(idx);
+                                    }
+                                }
+                            } else {
+                                if x >= px + pw - 106.0 && x <= px + pw - 22.0 && y >= py + 178.0 && y <= py + 200.0 {
+                                    next_reset = true;
+                                } else if y >= py + 206.0 && x >= px + 22.0 && x <= px + pw - 22.0 {
+                                    let vis_i = ((y - (py + 206.0)) / 54.0) as usize;
+                                    let row_y = py + 206.0 + vis_i as f32 * 54.0;
+                                    let idx = self.app_scroll + vis_i;
+                                    if vis_i < 4 && idx < self.app_sessions.len() && y <= row_y + 48.0 {
+                                        next_app = Some(idx);
+                                    }
                                 }
                             }
                         }
@@ -412,12 +549,18 @@ impl NotchPopover {
         }
 
         if next_tab != self.hovered_tab
+            || next_out_hdr != self.hovered_output_header
+            || next_reset != self.hovered_reset_apps
             || next_dev != self.hovered_device
+            || next_app != self.hovered_app
             || next_btn != self.hovered_btn
             || next_power != self.hovered_power
         {
             self.hovered_tab = next_tab;
+            self.hovered_output_header = next_out_hdr;
+            self.hovered_reset_apps = next_reset;
             self.hovered_device = next_dev;
+            self.hovered_app = next_app;
             self.hovered_btn = next_btn;
             self.hovered_power = next_power;
             dirty = true;
@@ -466,18 +609,64 @@ impl NotchPopover {
 
         match self.tab {
             NotchTab::Audio => {
-                // Volume slider (y in py+88..py+134)
-                if y >= py + 88.0 && y <= py + 134.0 && x >= px + 22.0 && x <= px + pw - 22.0 {
+                // Master Volume slider (y in py+84..py+122)
+                if y >= py + 84.0 && y <= py + 122.0 && x >= px + 22.0 && x <= px + pw - 22.0 {
                     self.dragging_volume = true;
                     let pct = self.apply_volume_x(x);
                     return NotchAction::VolumeChanged(pct);
                 }
-                // Output devices list (up to 4 rows starting at py+162)
-                if y >= py + 162.0 {
-                    let idx = ((y - (py + 162.0)) / 62.0) as usize;
-                    if let Some(dev) = self.audio_devices.get(idx).cloned() {
-                        if set_default_output_device(&dev.id) {
-                            self.refresh_audio();
+                // Active Output Dropdown Pill (y in py+130..py+170)
+                if y >= py + 130.0 && y <= py + 170.0 && x >= px + 22.0 && x <= px + pw - 22.0 {
+                    self.output_dropdown_open = !self.output_dropdown_open;
+                    if self.output_dropdown_open {
+                        self.audio_devices = list_output_devices();
+                        self.output_scroll = 0;
+                    }
+                    return NotchAction::Consumed;
+                }
+                if self.output_dropdown_open {
+                    // Expanded Scrollable Output Device List (up to 4 visible rows starting at py+186)
+                    if y >= py + 186.0 && y <= py + 422.0 && x >= px + 26.0 && x <= px + pw - 26.0 {
+                        let vis_i = ((y - (py + 186.0)) / 58.0) as usize;
+                        let idx = self.output_scroll + vis_i;
+                        if vis_i < 4 {
+                            if let Some(dev) = self.audio_devices.get(idx).cloned() {
+                                let _ = set_default_output_device(&dev.id);
+                                self.output_dropdown_open = false;
+                                self.refresh_audio();
+                            }
+                        }
+                    } else {
+                        self.output_dropdown_open = false;
+                    }
+                    return NotchAction::Consumed;
+                }
+                // `RESET 100%` button (top-right of Per-App Mixer header)
+                if x >= px + pw - 106.0 && x <= px + pw - 22.0 && y >= py + 178.0 && y <= py + 200.0 {
+                    let _ = reset_all_app_volumes();
+                    for sess in &mut self.app_sessions {
+                        sess.volume_pct = 100;
+                        sess.muted = false;
+                    }
+                    return NotchAction::Consumed;
+                }
+                // Per-App Active Volume Mixer rows (starting at py+206, stride 54)
+                if y >= py + 206.0 && y <= py + 426.0 && x >= px + 22.0 && x <= px + pw - 22.0 {
+                    let vis_i = ((y - (py + 206.0)) / 54.0) as usize;
+                    let idx = self.app_scroll + vis_i;
+                    if vis_i < 4 {
+                        if let Some(pid) = self.app_sessions.get(idx).map(|s| s.pid) {
+                            // Clicking left icon circle toggles mute for this app
+                            if x <= px + 64.0 {
+                                let next_mute = toggle_app_session_mute(pid);
+                                if let Some(sess) = self.app_sessions.get_mut(idx) {
+                                    sess.muted = next_mute.unwrap_or(!sess.muted);
+                                }
+                            } else if x >= px + 66.0 && x <= px + pw - 68.0 {
+                                // Clicking or dragging inline slider sets per-app volume
+                                self.dragging_app_pid = Some(pid);
+                                let _ = self.apply_app_volume_x(pid, x);
+                            }
                         }
                     }
                     return NotchAction::Consumed;
@@ -573,6 +762,7 @@ impl NotchPopover {
             let Ok(muted) = dc.CreateSolidColorBrush(&hex_color(0x9CA3AF, alpha), None) else { return };
             let Ok(dim) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.18 * alpha), None) else { return };
             let Ok(red) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, alpha), None) else { return };
+            let Ok(green) = dc.CreateSolidColorBrush(&hex_color(COLOR_WHATSAPP_GREEN, alpha), None) else { return };
             let Ok(_red_glow) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, 0.30 * alpha), None) else { return };
 
             let rr = D2D1_ROUNDED_RECT {
@@ -623,121 +813,280 @@ impl NotchPopover {
                         let _ = hfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                         let h: Vec<u16> = tr(
                             self.lang,
-                            "VOLUME UTAMA  ·  OUTPUT AKTIF",
-                            "MASTER VOLUME  ·  ACTIVE OUTPUT",
+                            "VOLUME UTAMA  ·  MASTER",
+                            "MASTER VOLUME",
                         )
                         .encode_utf16()
                         .collect();
-                        ID2D1RenderTarget::DrawText(dc, &h, &hfmt, &D2D_RECT_F { left: px + 24.0, top: py + 62.0, right: px + pw - 96.0, bottom: py + 88.0 }, &red, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-                        let h2: Vec<u16> = tr(
-                            self.lang,
-                            "PILIH PERANGKAT OUTPUT AUDIO (1-KLIK PINDAH)",
-                            "SELECT AUDIO OUTPUT DEVICE (1-CLICK SWITCH)",
-                        )
-                        .encode_utf16()
-                        .collect();
-                        ID2D1RenderTarget::DrawText(dc, &h2, &hfmt, &D2D_RECT_F { left: px + 24.0, top: py + 138.0, right: px + pw - 24.0, bottom: py + 158.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        ID2D1RenderTarget::DrawText(dc, &h, &hfmt, &D2D_RECT_F { left: px + 24.0, top: py + 58.0, right: px + pw - 96.0, bottom: py + 82.0 }, &red, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
                     if let Ok(nfmt) = fonts.format(FONT_NDOT, 18.0, true, false) {
                         let _ = nfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                         let _ = nfmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
                         let pv: Vec<u16> = format!("{}%", self.volume_pct).encode_utf16().collect();
-                        ID2D1RenderTarget::DrawText(dc, &pv, &nfmt, &D2D_RECT_F { left: px + pw - 96.0, top: py + 62.0, right: px + pw - 24.0, bottom: py + 88.0 }, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        ID2D1RenderTarget::DrawText(dc, &pv, &nfmt, &D2D_RECT_F { left: px + pw - 96.0, top: py + 58.0, right: px + pw - 24.0, bottom: py + 82.0 }, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                     }
 
-                    // Thick Nothing White Volume Slider with Binary-Flip icon contrast (0%..100%)
+                    // Thick Nothing White Master Volume Slider (py+86..py+118)
                     let sl_w = pw - 44.0;
                     let sl_tr = D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F { left: px + 22.0, top: py + 92.0, right: px + pw - 22.0, bottom: py + 126.0 },
-                        radiusX: 17.0,
-                        radiusY: 17.0,
+                        rect: D2D_RECT_F { left: px + 22.0, top: py + 86.0, right: px + pw - 22.0, bottom: py + 118.0 },
+                        radiusX: 16.0,
+                        radiusY: 16.0,
                     };
                     dc.FillRoundedRectangle(&sl_tr, &tab_bg);
-                    let _ = svgs.draw_icon_alpha(dc, "volume_high", px + 34.0, py + 101.0, 16.0, "#FFFFFF", alpha);
+                    let _ = svgs.draw_icon_alpha(dc, "volume_high", px + 34.0, py + 94.0, 16.0, "#FFFFFF", alpha);
                     if self.volume_pct > 0 {
                         let fill_w = ((self.volume_pct as f32 / 100.0).clamp(0.0, 1.0)) * sl_w;
                         let clip_r = D2D_RECT_F {
                             left: px + 22.0,
-                            top: py + 92.0,
+                            top: py + 86.0,
                             right: px + 22.0 + fill_w,
-                            bottom: py + 126.0,
+                            bottom: py + 118.0,
                         };
                         dc.PushAxisAlignedClip(&clip_r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                         let sl_fg = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: px + 22.0, top: py + 92.0, right: px + 22.0 + fill_w.max(34.0), bottom: py + 126.0 },
-                            radiusX: 17.0,
-                            radiusY: 17.0,
+                            rect: D2D_RECT_F { left: px + 22.0, top: py + 86.0, right: px + 22.0 + fill_w.max(32.0), bottom: py + 118.0 },
+                            radiusX: 16.0,
+                            radiusY: 16.0,
                         };
                         dc.FillRoundedRectangle(&sl_fg, &white);
-                        let _ = svgs.draw_icon_alpha(dc, "volume_high", px + 34.0, py + 101.0, 16.0, "#000000", alpha);
+                        let _ = svgs.draw_icon_alpha(dc, "volume_high", px + 34.0, py + 94.0, 16.0, "#000000", alpha);
                         dc.PopAxisAlignedClip();
                     }
 
-                    // Output Devices List (up to 4)
-                    let name_fmt = fonts.format(FONT_SANS, 12.5, true, false).ok();
-                    let sub_fmt = fonts.format(FONT_MONO, 9.5, true, false).ok();
-                    let tag_fmt = fonts.format(FONT_MONO, 9.5, true, true).ok();
+                    // Active Output Dropdown Selector Pill (supports 1..10+ devices cleanly)
+                    let active_dev = self
+                        .audio_devices
+                        .iter()
+                        .find(|d| d.is_default)
+                        .or_else(|| self.audio_devices.first());
+                    let out_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F { left: px + 22.0, top: py + 130.0, right: px + pw - 22.0, bottom: py + 170.0 },
+                        radiusX: 16.0,
+                        radiusY: 16.0,
+                    };
+                    let out_hov = self.hovered_output_header || self.output_dropdown_open;
+                    dc.FillRoundedRectangle(&out_rr, if self.output_dropdown_open { &white } else if out_hov { &hover_bg } else { &tab_bg });
+                    dc.DrawRoundedRectangle(&out_rr, if self.output_dropdown_open { &red } else if out_hov { &hover_border } else { &border }, if self.output_dropdown_open { 1.5 } else { 1.0 }, None);
 
-                    for (i, dev) in self.audio_devices.iter().take(4).enumerate() {
-                        let ry = py + 162.0 + i as f32 * 62.0;
-                        let hovered = self.hovered_device == Some(i);
-                        let dr = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: px + 22.0, top: ry, right: px + pw - 22.0, bottom: ry + 54.0 },
+                    let oicx = px + 44.0;
+                    let oicy = py + 150.0;
+                    dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: oicx, y: oicy }, radiusX: 14.0, radiusY: 14.0 }, if self.output_dropdown_open { &black } else { &circ_dark });
+                    let active_ico = active_dev.map(|d| d.icon_svg).unwrap_or("speaker");
+                    let _ = svgs.draw_icon_alpha(dc, active_ico, oicx - 7.5, oicy - 7.5, 15.0, "#FFFFFF", alpha);
+
+                    let name_fmt = fonts.format(FONT_SANS, 12.0, true, false).ok();
+                    let sub_fmt = fonts.format(FONT_MONO, 9.0, true, false).ok();
+                    let tag_fmt = fonts.format(FONT_MONO, 9.0, true, true).ok();
+                    if let Some(ref fmt) = name_fmt {
+                        let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                        let dev_lbl = active_dev.map(|d| d.name.as_str()).unwrap_or("Audio Output");
+                        let nu: Vec<u16> = dev_lbl.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(dc, &nu, fmt, &D2D_RECT_F { left: px + 66.0, top: py + 135.0, right: px + pw - 122.0, bottom: py + 153.0 }, if self.output_dropdown_open { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    }
+                    if let Some(ref fmt) = sub_fmt {
+                        let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                        let sub_txt = tr(self.lang, "OUTPUT AKTIF · KLIK GANTI", "ACTIVE OUTPUT · CLICK TO SWITCH");
+                        let su: Vec<u16> = sub_txt.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(dc, &su, fmt, &D2D_RECT_F { left: px + 66.0, top: py + 152.0, right: px + pw - 122.0, bottom: py + 166.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    }
+                    let cnt_badge = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F { left: px + pw - 114.0, top: py + 138.0, right: px + pw - 30.0, bottom: py + 162.0 },
+                        radiusX: 12.0,
+                        radiusY: 12.0,
+                    };
+                    dc.FillRoundedRectangle(&cnt_badge, if self.output_dropdown_open { &red } else { &circ_dark });
+                    if let Some(ref fmt) = tag_fmt {
+                        let arrow = if self.output_dropdown_open { "▴" } else { "▾" };
+                        let btxt = format!("{} OUTPUT {}", self.audio_devices.len().max(1), arrow);
+                        let bu: Vec<u16> = btxt.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(dc, &bu, fmt, &cnt_badge.rect, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                    }
+
+                    if self.output_dropdown_open {
+                        // Scrollable Output Device Drawer (up to 4 visible rows, supports unlimited outputs)
+                        let drawer = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: px + 22.0, top: py + 178.0, right: px + pw - 22.0, bottom: py + 426.0 },
                             radiusX: 18.0,
                             radiusY: 18.0,
                         };
-                        dc.FillRoundedRectangle(
-                            &dr,
-                            if dev.is_default {
-                                &white
-                            } else if hovered {
-                                &hover_bg
-                            } else {
-                                &tab_bg
-                            },
-                        );
-                        dc.DrawRoundedRectangle(
-                            &dr,
-                            if dev.is_default {
-                                &red
-                            } else if hovered {
-                                &hover_border
-                            } else {
-                                &border
-                            },
-                            if dev.is_default { 1.6 } else if hovered { 1.2 } else { 1.0 },
-                            None,
-                        );
+                        dc.FillRoundedRectangle(&drawer, &tab_bg);
+                        dc.DrawRoundedRectangle(&drawer, &border, 1.0, None);
 
-                        let icx = px + 48.0;
-                        let icy = ry + 27.0;
-                        dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: icx, y: icy }, radiusX: 17.0, radiusY: 17.0 }, if dev.is_default { &black } else { &circ_dark });
-                        svgs.draw_icon_alpha(dc, dev.icon_svg, icx - 9.0, icy - 9.0, 18.0, "#FFFFFF", alpha);
+                        let has_scroll = self.audio_devices.len() > 4;
+                        let right_pad = if has_scroll { 36.0 } else { 28.0 };
+                        for (vis_i, dev) in self.audio_devices.iter().skip(self.output_scroll).take(4).enumerate() {
+                            let idx = self.output_scroll + vis_i;
+                            let ry = py + 186.0 + vis_i as f32 * 58.0;
+                            let hovered = self.hovered_device == Some(idx);
+                            let dr = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F { left: px + 28.0, top: ry, right: px + pw - right_pad, bottom: ry + 52.0 },
+                                radiusX: 14.0,
+                                radiusY: 14.0,
+                            };
+                            dc.FillRoundedRectangle(&dr, if dev.is_default { &white } else if hovered { &hover_bg } else { &circ_dark });
+                            dc.DrawRoundedRectangle(&dr, if dev.is_default { &red } else if hovered { &hover_border } else { &border }, if dev.is_default { 1.4 } else { 0.9 }, None);
 
-                        if let Some(ref fmt) = name_fmt {
-                            let nu: Vec<u16> = dev.name.encode_utf16().collect();
-                            ID2D1RenderTarget::DrawText(dc, &nu, fmt, &D2D_RECT_F { left: px + 76.0, top: ry + 8.0, right: px + pw - 100.0, bottom: ry + 28.0 }, if dev.is_default { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                            let icx = px + 52.0;
+                            let icy = ry + 26.0;
+                            dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: icx, y: icy }, radiusX: 15.0, radiusY: 15.0 }, if dev.is_default { &black } else { &tab_bg });
+                            let _ = svgs.draw_icon_alpha(dc, dev.icon_svg, icx - 8.0, icy - 8.0, 16.0, "#FFFFFF", alpha);
+
+                            if let Some(ref fmt) = name_fmt {
+                                let nu: Vec<u16> = dev.name.encode_utf16().collect();
+                                ID2D1RenderTarget::DrawText(dc, &nu, fmt, &D2D_RECT_F { left: px + 76.0, top: ry + 8.0, right: px + pw - right_pad - 66.0, bottom: ry + 27.0 }, if dev.is_default { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                            }
+                            if let Some(ref fmt) = sub_fmt {
+                                let sub = match dev.icon_svg {
+                                    "headphones" => "HEADSET / AUDIO PORT",
+                                    "bluetooth" => "BLUETOOTH AUDIO",
+                                    "monitor_audio" => "DISPLAY / HDMI AUDIO",
+                                    _ => "SPEAKER / LINE OUT",
+                                };
+                                let su: Vec<u16> = sub.encode_utf16().collect();
+                                ID2D1RenderTarget::DrawText(dc, &su, fmt, &D2D_RECT_F { left: px + 76.0, top: ry + 28.0, right: px + pw - right_pad - 66.0, bottom: ry + 45.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                            }
+                            if dev.is_default {
+                                let ap = D2D1_ROUNDED_RECT {
+                                    rect: D2D_RECT_F { left: px + pw - right_pad - 58.0, top: ry + 14.0, right: px + pw - right_pad - 8.0, bottom: ry + 38.0 },
+                                    radiusX: 12.0,
+                                    radiusY: 12.0,
+                                };
+                                dc.FillRoundedRectangle(&ap, &red);
+                                if let Some(ref fmt) = tag_fmt {
+                                    let au: Vec<u16> = "AKTIF".encode_utf16().collect();
+                                    ID2D1RenderTarget::DrawText(dc, &au, fmt, &ap.rect, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                                }
+                            }
                         }
-                        if let Some(ref fmt) = sub_fmt {
-                            let sub = match dev.icon_svg {
-                                "headphones" => "HEADSET / AUDIO PORT",
-                                "bluetooth" => "BLUETOOTH AUDIO",
-                                "monitor_audio" => "DISPLAY / HDMI AUDIO",
-                                _ => "SPEAKER / LINE OUT",
-                            };
-                            let su: Vec<u16> = sub.encode_utf16().collect();
-                            ID2D1RenderTarget::DrawText(dc, &su, fmt, &D2D_RECT_F { left: px + 76.0, top: ry + 29.0, right: px + pw - 100.0, bottom: ry + 46.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        if has_scroll {
+                            let track_top = py + 188.0;
+                            let track_h = 226.0;
+                            let max_s = self.audio_devices.len().saturating_sub(4).max(1) as f32;
+                            let thumb_h = (track_h * (4.0 / self.audio_devices.len() as f32)).max(36.0);
+                            let thumb_y = track_top + (self.output_scroll as f32 / max_s) * (track_h - thumb_h);
+                            dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: px + pw - 31.0, top: track_top, right: px + pw - 27.0, bottom: track_top + track_h }, radiusX: 2.0, radiusY: 2.0 }, &dim);
+                            dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: px + pw - 31.0, top: thumb_y, right: px + pw - 27.0, bottom: thumb_y + thumb_h }, radiusX: 2.0, radiusY: 2.0 }, &red);
                         }
-                        if dev.is_default {
-                            let ap = D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: px + pw - 88.0, top: ry + 15.0, right: px + pw - 34.0, bottom: ry + 39.0 },
-                                radiusX: 12.0,
-                                radiusY: 12.0,
+                    } else {
+                        // Per-App Active Volume Mixer Header + RESET 100% pill
+                        if let Ok(hfmt) = fonts.format(FONT_MONO, 9.5, true, false) {
+                            let _ = hfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                            let lbl = if self.lang == Language::En {
+                                format!("PER-APP ACTIVE VOLUME  ({})", self.app_sessions.len())
+                            } else {
+                                format!("VOLUME PER APLIKASI AKTIF  ({})", self.app_sessions.len())
                             };
-                            dc.FillRoundedRectangle(&ap, &red);
-                            if let Some(ref fmt) = tag_fmt {
-                                let au: Vec<u16> = "AKTIF".encode_utf16().collect();
-                                ID2D1RenderTarget::DrawText(dc, &au, fmt, &ap.rect, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                            let hu: Vec<u16> = lbl.encode_utf16().collect();
+                            ID2D1RenderTarget::DrawText(dc, &hu, &hfmt, &D2D_RECT_F { left: px + 24.0, top: py + 178.0, right: px + pw - 114.0, bottom: py + 200.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        }
+                        let reset_rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F { left: px + pw - 104.0, top: py + 179.0, right: px + pw - 22.0, bottom: py + 199.0 },
+                            radiusX: 10.0,
+                            radiusY: 10.0,
+                        };
+                        dc.FillRoundedRectangle(&reset_rr, if self.hovered_reset_apps { &white } else { &tab_bg });
+                        dc.DrawRoundedRectangle(&reset_rr, if self.hovered_reset_apps { &red } else { &border }, 0.9, None);
+                        if let Some(ref fmt) = tag_fmt {
+                            let ru: Vec<u16> = "RESET 100%".encode_utf16().collect();
+                            ID2D1RenderTarget::DrawText(dc, &ru, fmt, &reset_rr.rect, if self.hovered_reset_apps { &black } else { &muted }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                        }
+
+                        if self.app_sessions.is_empty() {
+                            let empty_rr = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F { left: px + 22.0, top: py + 208.0, right: px + pw - 22.0, bottom: py + 292.0 },
+                                radiusX: 18.0,
+                                radiusY: 18.0,
+                            };
+                            dc.FillRoundedRectangle(&empty_rr, &tab_bg);
+                            dc.DrawRoundedRectangle(&empty_rr, &border, 0.9, None);
+                            if let Ok(efmt) = fonts.format(FONT_MONO, 10.0, false, true) {
+                                let msg = tr(
+                                    self.lang,
+                                    "BELUM ADA APLIKASI MEMUTAR AUDIO",
+                                    "NO APPS PLAYING AUDIO RIGHT NOW",
+                                );
+                                let eu: Vec<u16> = msg.encode_utf16().collect();
+                                ID2D1RenderTarget::DrawText(dc, &eu, &efmt, &empty_rr.rect, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                            }
+                        } else {
+                            let has_scroll = self.app_sessions.len() > 4;
+                            let right_pad = if has_scroll { 32.0 } else { 22.0 };
+                            let pct_fmt = fonts.format(FONT_MONO, 10.5, true, false).ok();
+                            if let Some(ref pf) = pct_fmt {
+                                let _ = pf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                                let _ = pf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                            }
+
+                            for (vis_i, sess) in self.app_sessions.iter().skip(self.app_scroll).take(4).enumerate() {
+                                let idx = self.app_scroll + vis_i;
+                                let ry = py + 206.0 + vis_i as f32 * 54.0;
+                                let hovered = self.hovered_app == Some(idx) || self.dragging_app_pid == Some(sess.pid);
+                                let row_rr = D2D1_ROUNDED_RECT {
+                                    rect: D2D_RECT_F { left: px + 22.0, top: ry, right: px + pw - right_pad, bottom: ry + 48.0 },
+                                    radiusX: 15.0,
+                                    radiusY: 15.0,
+                                };
+                                dc.FillRoundedRectangle(&row_rr, if hovered { &hover_bg } else { &tab_bg });
+                                dc.DrawRoundedRectangle(&row_rr, if hovered { &hover_border } else { &border }, if hovered { 1.1 } else { 0.85 }, None);
+
+                                // App Icon Circle (1-click mute toggle -> turns Nothing Red when muted)
+                                let icx = px + 44.0;
+                                let icy = ry + 24.0;
+                                dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: icx, y: icy }, radiusX: 14.0, radiusY: 14.0 }, if sess.muted { &red } else { &circ_dark });
+                                let _ = svgs.draw_icon_alpha(dc, sess.icon_svg, icx - 8.0, icy - 8.0, 16.0, "#FFFFFF", alpha);
+
+                                // Live active green indicator dot
+                                let name_x = if sess.active && !sess.muted {
+                                    dc.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: px + 71.0, y: ry + 14.0 }, radiusX: 3.0, radiusY: 3.0 }, &green);
+                                    px + 79.0
+                                } else {
+                                    px + 68.0
+                                };
+                                if let Some(ref fmt) = name_fmt {
+                                    let nu: Vec<u16> = sess.name.encode_utf16().collect();
+                                    ID2D1RenderTarget::DrawText(dc, &nu, fmt, &D2D_RECT_F { left: name_x, top: ry + 5.0, right: px + pw - right_pad - 58.0, bottom: ry + 23.0 }, if sess.muted { &muted } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                                }
+
+                                // Inline per-app volume slider (px+68 .. px+pw-right_pad-54)
+                                let sl_l = px + 68.0;
+                                let sl_r = px + pw - right_pad - 54.0;
+                                let sl_track_w = (sl_r - sl_l).max(60.0);
+                                let tr_rr = D2D1_ROUNDED_RECT {
+                                    rect: D2D_RECT_F { left: sl_l, top: ry + 28.0, right: sl_r, bottom: ry + 39.0 },
+                                    radiusX: 5.5,
+                                    radiusY: 5.5,
+                                };
+                                dc.FillRoundedRectangle(&tr_rr, &circ_dark);
+                                if !sess.muted && sess.volume_pct > 0 {
+                                    let fw = (sess.volume_pct as f32 / 100.0).clamp(0.0, 1.0) * sl_track_w;
+                                    let fg_rr = D2D1_ROUNDED_RECT {
+                                        rect: D2D_RECT_F { left: sl_l, top: ry + 28.0, right: sl_l + fw.max(11.0), bottom: ry + 39.0 },
+                                        radiusX: 5.5,
+                                        radiusY: 5.5,
+                                    };
+                                    dc.FillRoundedRectangle(&fg_rr, &white);
+                                }
+
+                                if let Some(ref pf) = pct_fmt {
+                                    let pstr = if sess.muted {
+                                        "MUTE".to_string()
+                                    } else {
+                                        format!("{}%", sess.volume_pct)
+                                    };
+                                    let pu: Vec<u16> = pstr.encode_utf16().collect();
+                                    ID2D1RenderTarget::DrawText(dc, &pu, pf, &D2D_RECT_F { left: sl_r + 4.0, top: ry + 12.0, right: px + pw - right_pad - 8.0, bottom: ry + 36.0 }, if sess.muted { &red } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                                }
+                            }
+                            if has_scroll {
+                                let track_top = py + 208.0;
+                                let track_h = 208.0;
+                                let max_s = self.app_sessions.len().saturating_sub(4).max(1) as f32;
+                                let thumb_h = (track_h * (4.0 / self.app_sessions.len() as f32)).max(36.0);
+                                let thumb_y = track_top + (self.app_scroll as f32 / max_s) * (track_h - thumb_h);
+                                dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: px + pw - 26.0, top: track_top, right: px + pw - 22.0, bottom: track_top + track_h }, radiusX: 2.0, radiusY: 2.0 }, &dim);
+                                dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: px + pw - 26.0, top: thumb_y, right: px + pw - 22.0, bottom: thumb_y + thumb_h }, radiusX: 2.0, radiusY: 2.0 }, &red);
                             }
                         }
                     }
@@ -1200,5 +1549,56 @@ mod tests {
         let after: Vec<usize> = (0..22).map(|i| eq_column_height(i, notch.eq_phase, true)).collect();
         assert_ne!(before, after);
         assert_eq!(eq_column_height(5, notch.eq_phase, false), 1);
+    }
+
+    #[test]
+    fn notch_audio_dropdown_scrolls_many_outputs_and_per_app_mixer_controls() {
+        let mut notch = NotchPopover::new(1920);
+        notch.open = true;
+        notch.tab = NotchTab::Audio;
+        notch.audio_devices = (0..6)
+            .map(|i| AudioDevice {
+                id: format!("dev-{i}"),
+                name: format!("Output Device {i}"),
+                short_name: format!("OUT {i}"),
+                icon_svg: "headphones",
+                is_default: i == 0,
+            })
+            .collect();
+        notch.app_sessions = vec![AppAudioSession {
+            pid: 999_999,
+            name: "Spotify".to_string(),
+            icon_svg: "spotify",
+            volume_pct: 80,
+            muted: false,
+            active: true,
+        }];
+
+        let (px, py, pw, _) = notch.panel_rect();
+        // Click output header pill -> opens scrollable multi-output dropdown
+        assert_eq!(notch.hit_test_click(px + 120.0, py + 150.0), NotchAction::Consumed);
+        assert!(notch.output_dropdown_open);
+        // Populate 6 outputs after dropdown refresh so scroll behavior is deterministic on any PC
+        notch.audio_devices = (0..6)
+            .map(|i| AudioDevice {
+                id: format!("dev-{i}"),
+                name: format!("Output Device {i}"),
+                short_name: format!("OUT {i}"),
+                icon_svg: "headphones",
+                is_default: i == 0,
+            })
+            .collect();
+        assert!(notch.on_mouse_wheel(px + 120.0, py + 240.0, -1));
+        assert_eq!(notch.output_scroll, 1);
+        assert!(notch.on_mouse_wheel(px + 120.0, py + 240.0, 1));
+        assert_eq!(notch.output_scroll, 0);
+
+        // Close dropdown -> interact with per-app mixer slider via wheel & reset
+        notch.output_dropdown_open = false;
+        assert!(notch.on_mouse_wheel(px + 150.0, py + 225.0, -1));
+        assert_eq!(notch.app_sessions[0].volume_pct, 75);
+        assert_eq!(notch.hit_test_click(px + pw - 60.0, py + 188.0), NotchAction::Consumed);
+        assert_eq!(notch.app_sessions[0].volume_pct, 100);
+        assert!(!notch.app_sessions[0].muted);
     }
 }

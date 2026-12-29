@@ -940,8 +940,16 @@ impl OverlaySurface {
     }
 
     pub fn begin_draw(&self) -> windows::core::Result<&ID2D1DeviceContext5> {
+        self.begin_draw_scaled(1.0)
+    }
+
+    /// Begins a Direct2D frame with an optional uniform vector UI scale (`0.75..=1.50`),
+    /// keeping every line, glyph, and SVG razor-sharp on 2K/4K monitors.
+    pub fn begin_draw_scaled(&self, ui_scale: f32) -> windows::core::Result<&ID2D1DeviceContext5> {
+        let s = ui_scale.clamp(0.75, 1.50);
         unsafe {
             self.d2d_dc.BeginDraw();
+            self.d2d_dc.SetTransform(&Matrix3x2::identity());
             let transparent = D2D1_COLOR_F {
                 r: 0.0,
                 g: 0.0,
@@ -949,6 +957,16 @@ impl OverlaySurface {
                 a: 0.0,
             };
             self.d2d_dc.Clear(Some(&transparent));
+            if (s - 1.0).abs() > 0.001 {
+                self.d2d_dc.SetTransform(&Matrix3x2 {
+                    M11: s,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: s,
+                    M31: 0.0,
+                    M32: 0.0,
+                });
+            }
         }
         Ok(&self.d2d_dc)
     }

@@ -191,6 +191,49 @@ fn screen_dimensions() -> (u32, u32) {
     }
 }
 
+fn logical_dims(phys_w: u32, phys_h: u32, ui_scale: f32) -> (u32, u32) {
+    let s = ui_scale.clamp(0.75, 1.50);
+    (
+        ((phys_w as f32 / s).round() as u32).max(640),
+        ((phys_h as f32 / s).round() as u32).max(480),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_all_logical_sizes(
+    screen_w: u32,
+    screen_h: u32,
+    menubar: &mut SplitMenuBar,
+    dock: &mut DarkGlassDock,
+    control_center: &mut ControlCenter,
+    clock_popover: &mut ClockPopover,
+    notch: &mut NotchPopover,
+    start_menu: &mut StartMenuOverlay,
+    alt_tab: &mut AltTabSwitcher,
+    customize: &mut CustomizeStudio,
+    hidden_apps: &mut HiddenAppsOverlay,
+    tray_apps: &mut BackgroundTrayPopover,
+    volume_osd: &mut VolumeOsd,
+    widgets: &mut DesktopWidgets,
+    calc_app: &mut NothingCalculator,
+    notes_app: &mut NothingNotes,
+) {
+    menubar.set_screen_size(screen_w);
+    dock.set_screen_size(screen_w, screen_h);
+    control_center.set_screen_size(screen_w);
+    clock_popover.set_screen_size(screen_w);
+    notch.set_screen_size(screen_w);
+    start_menu.set_screen_size(screen_w, screen_h);
+    alt_tab.set_screen_size(screen_w, screen_h);
+    customize.set_screen_size(screen_w, screen_h);
+    hidden_apps.set_screen_size(screen_w);
+    tray_apps.set_screen_size(screen_w);
+    volume_osd.set_screen_size(screen_w, screen_h);
+    widgets.set_screen_size(screen_w, screen_h);
+    calc_app.set_screen_size(screen_w, screen_h);
+    notes_app.set_screen_size(screen_w, screen_h);
+}
+
 fn cursor_pos() -> Option<(f32, f32)> {
     let mut pt = POINT::default();
     unsafe {
@@ -780,7 +823,7 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
         spotlight.step(dt);
         lockscreen.step(dt);
 
-        match surface.begin_draw() {
+        match surface.begin_draw_scaled(cfg.ui_scale) {
             Ok(dc) => {
                 widgets.render(dc, &gpu.fonts, &svgs, &time_hm, &date_line);
                 menubar.render(dc, &gpu.fonts, &svgs, &bar_state);
@@ -844,15 +887,17 @@ fn main() {
         }
     };
     let svgs = load_svg_icons();
-    let (mut screen_w, mut screen_h) = screen_dimensions();
+    let (mut phys_w, mut phys_h) = screen_dimensions();
+    let mut ui_scale = cfg.ui_scale.clamp(0.75, 1.50);
+    let (mut screen_w, mut screen_h) = logical_dims(phys_w, phys_h, ui_scale);
 
     let mut surface = match OverlaySurface::new(
         &gpu,
         "NothingDesktopOS_Overlay_v1",
         0,
         0,
-        screen_w,
-        screen_h,
+        phys_w,
+        phys_h,
         true,
     ) {
         Ok(s) => s,
@@ -867,14 +912,14 @@ fn main() {
         "NothingDesktopOS_WidgetLayer_v1",
         0,
         0,
-        screen_w,
-        screen_h,
+        phys_w,
+        phys_h,
         true,
     )
     .ok();
 
     let mut shell_guard = ShellGuard::new();
-    shell_guard.engage_desktop_shell(52, surface.hwnd());
+    shell_guard.engage_desktop_shell((52.0 * ui_scale).round() as i32, surface.hwnd());
 
     let mut menubar = SplitMenuBar::new(screen_w);
     let mut dock = DarkGlassDock::new_with_taskbar_pins(screen_w, screen_h, &cfg);
@@ -984,7 +1029,9 @@ fn main() {
                 break;
             }
             if msg.message == WM_LBUTTONUP {
-                let save_cfg = control_center.active_slider == Some(2) || customize.dragging_opacity;
+                let save_cfg = control_center.active_slider == Some(2)
+                    || customize.dragging_opacity
+                    || customize.dragging_scale;
                 control_center.on_mouse_up();
                 notch.on_mouse_up();
                 customize.on_mouse_up();
@@ -998,8 +1045,10 @@ fn main() {
                 }
             }
             if msg.message == WM_MOUSEMOVE {
-                let x = (msg.lParam.0 as u32 & 0xFFFF) as i16 as f32;
-                let y = ((msg.lParam.0 as u32 >> 16) & 0xFFFF) as i16 as f32;
+                let x_phys = (msg.lParam.0 as u32 & 0xFFFF) as i16 as f32;
+                let y_phys = ((msg.lParam.0 as u32 >> 16) & 0xFFFF) as i16 as f32;
+                let x = x_phys / ui_scale;
+                let y = y_phys / ui_scale;
                 if control_center.open {
                     let (d, act) = control_center.on_mouse_move(x, y);
                     if d {
@@ -1043,10 +1092,42 @@ fn main() {
                     if d {
                         dirty = true;
                     }
-                    if let CustomizeAction::SetDockOpacity(op) = act {
-                        dock.dock_opacity = op;
-                        cfg.dock_opacity = op;
-                        control_center.dock_opacity = op;
+                    match act {
+                        CustomizeAction::SetDockOpacity(op) => {
+                            dock.dock_opacity = op;
+                            cfg.dock_opacity = op;
+                            control_center.dock_opacity = op;
+                        }
+                        CustomizeAction::SetUiScale(sc) => {
+                            let clamped = sc.clamp(0.75, 1.50);
+                            if (clamped - ui_scale).abs() > 0.001 {
+                                ui_scale = clamped;
+                                cfg.ui_scale = clamped;
+                                let (lw, lh) = logical_dims(phys_w, phys_h, ui_scale);
+                                screen_w = lw;
+                                screen_h = lh;
+                                sync_all_logical_sizes(
+                                    screen_w,
+                                    screen_h,
+                                    &mut menubar,
+                                    &mut dock,
+                                    &mut control_center,
+                                    &mut clock_popover,
+                                    &mut notch,
+                                    &mut start_menu,
+                                    &mut alt_tab,
+                                    &mut customize,
+                                    &mut hidden_apps,
+                                    &mut tray_apps,
+                                    &mut volume_osd,
+                                    &mut widgets,
+                                    &mut calc_app,
+                                    &mut notes_app,
+                                );
+                                dirty = true;
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 if calc_app.open && calc_app.on_mouse_move(x, y) {
@@ -1069,7 +1150,7 @@ fn main() {
                         || (notifications.drawer_open && point_in_rect(x, y, notifications.drawer_rect(screen_w)));
                     let hit_desktop = widget_surface
                         .as_ref()
-                        .map(|ws| point_hits_desktop_or_hwnd(x as i32, y as i32, ws.hwnd()))
+                        .map(|ws| point_hits_desktop_or_hwnd(x_phys as i32, y_phys as i32, ws.hwnd()))
                         .unwrap_or(true);
                     if widgets.picker_open
                         || widgets.edit_mode
@@ -1087,9 +1168,16 @@ fn main() {
             if msg.message == WM_MOUSEWHEEL {
                 let delta = ((msg.wParam.0 >> 16) as u16) as i16;
                 let step = if delta > 0 { -3 } else { 3 };
+                let wheel_dir = if delta > 0 { 1i8 } else { -1i8 };
                 if spotlight.open {
                     if spotlight.scroll(step, screen_w, screen_h) {
                         dirty = true;
+                    }
+                } else if notch.open {
+                    if let Some((cx_p, cy_p)) = cursor_pos() {
+                        if notch.on_mouse_wheel(cx_p / ui_scale, cy_p / ui_scale, wheel_dir) {
+                            dirty = true;
+                        }
                     }
                 } else if widgets.picker_open {
                     if widgets.scroll_picker(if delta > 0 { -1 } else { 1 }) {
@@ -1103,8 +1191,8 @@ fn main() {
                     notes_app.scroll(step);
                     dirty = true;
                 } else if !fullscreen_game_now && !lockscreen.locked && !alt_tab.open {
-                    if let Some((cx, cy)) = cursor_pos() {
-                        if widgets.on_mouse_wheel(cx, cy, if delta > 0 { 1 } else { -1 }) {
+                    if let Some((cx_p, cy_p)) = cursor_pos() {
+                        if widgets.on_mouse_wheel(cx_p / ui_scale, cy_p / ui_scale, wheel_dir) {
                             dirty = true;
                         }
                     }
@@ -1112,8 +1200,8 @@ fn main() {
             }
             if msg.message == WM_LBUTTONDOWN {
                 dirty = true;
-                let x = (msg.lParam.0 as u32 & 0xFFFF) as i16 as f32;
-                let y = ((msg.lParam.0 as u32 >> 16) & 0xFFFF) as i16 as f32;
+                let x = ((msg.lParam.0 as u32 & 0xFFFF) as i16 as f32) / ui_scale;
+                let y = (((msg.lParam.0 as u32 >> 16) & 0xFFFF) as i16 as f32) / ui_scale;
 
                 if lockscreen.locked {
                     match lockscreen.hit_test_click(x, y, screen_w, screen_h) {
@@ -1213,6 +1301,33 @@ fn main() {
                             dock.dock_opacity = op;
                             cfg.dock_opacity = op;
                             control_center.dock_opacity = op;
+                            let _ = save_config_atomic(&cfg_path, &cfg);
+                        }
+                        CustomizeAction::SetUiScale(sc) => {
+                            let clamped = sc.clamp(0.75, 1.50);
+                            ui_scale = clamped;
+                            cfg.ui_scale = clamped;
+                            let (lw, lh) = logical_dims(phys_w, phys_h, ui_scale);
+                            screen_w = lw;
+                            screen_h = lh;
+                            sync_all_logical_sizes(
+                                screen_w,
+                                screen_h,
+                                &mut menubar,
+                                &mut dock,
+                                &mut control_center,
+                                &mut clock_popover,
+                                &mut notch,
+                                &mut start_menu,
+                                &mut alt_tab,
+                                &mut customize,
+                                &mut hidden_apps,
+                                &mut tray_apps,
+                                &mut volume_osd,
+                                &mut widgets,
+                                &mut calc_app,
+                                &mut notes_app,
+                            );
                             let _ = save_config_atomic(&cfg_path, &cfg);
                         }
                         CustomizeAction::ApplyAtlasTweaks => {
@@ -2246,9 +2361,10 @@ fn main() {
         let dt = now.duration_since(last_tick).as_secs_f32().clamp(0.001, 0.05);
         last_tick = now;
 
-        let cursor = cursor_pos();
-        if let Some((_, cy)) = cursor {
-            if cy >= (screen_h as f32 - 14.0) {
+        let cursor_phys = cursor_pos();
+        let cursor = cursor_phys.map(|(x, y)| (x / ui_scale, y / ui_scale));
+        if let Some((_, cy_p)) = cursor_phys {
+            if cy_p >= (phys_h as f32 - 14.0) {
                 shell_guard.keep_taskbar_hidden();
             }
         }
@@ -2259,27 +2375,34 @@ fn main() {
             last_audio_poll = now;
             shell_guard.keep_taskbar_hidden();
             let (cur_w, cur_h) = screen_dimensions();
-            if cur_w != screen_w || cur_h != screen_h {
-                screen_w = cur_w;
-                screen_h = cur_h;
-                surface.set_rect(0, 0, screen_w, screen_h);
+            if cur_w != phys_w || cur_h != phys_h {
+                phys_w = cur_w;
+                phys_h = cur_h;
+                let (lw, lh) = logical_dims(phys_w, phys_h, ui_scale);
+                screen_w = lw;
+                screen_h = lh;
+                surface.set_rect(0, 0, phys_w, phys_h);
                 if let Some(ws) = widget_surface.as_mut() {
-                    ws.set_rect(0, 0, screen_w, screen_h);
+                    ws.set_rect(0, 0, phys_w, phys_h);
                 }
-                menubar.set_screen_size(screen_w);
-                dock.set_screen_size(screen_w, screen_h);
-                control_center.set_screen_size(screen_w);
-                clock_popover.set_screen_size(screen_w);
-                notch.set_screen_size(screen_w);
-                start_menu.set_screen_size(screen_w, screen_h);
-                alt_tab.set_screen_size(screen_w, screen_h);
-                customize.set_screen_size(screen_w, screen_h);
-                hidden_apps.set_screen_size(screen_w);
-                tray_apps.set_screen_size(screen_w);
-                volume_osd.set_screen_size(screen_w, screen_h);
-                widgets.set_screen_size(screen_w, screen_h);
-                calc_app.set_screen_size(screen_w, screen_h);
-                notes_app.set_screen_size(screen_w, screen_h);
+                sync_all_logical_sizes(
+                    screen_w,
+                    screen_h,
+                    &mut menubar,
+                    &mut dock,
+                    &mut control_center,
+                    &mut clock_popover,
+                    &mut notch,
+                    &mut start_menu,
+                    &mut alt_tab,
+                    &mut customize,
+                    &mut hidden_apps,
+                    &mut tray_apps,
+                    &mut volume_osd,
+                    &mut widgets,
+                    &mut calc_app,
+                    &mut notes_app,
+                );
                 dirty = true;
             }
             if let Some((pct, muted)) = get_master_volume_and_mute() {
@@ -2362,7 +2485,9 @@ fn main() {
         // Hover dirty-wakeup: ONLY invoke `on_mouse_move` when cursor moved while interactive UI is visible.
         let lbutton_down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 };
         if !lbutton_down && prev_lbutton_down {
-            let save_cfg = control_center.active_slider == Some(2) || customize.dragging_opacity;
+            let save_cfg = control_center.active_slider == Some(2)
+                || customize.dragging_opacity
+                || customize.dragging_scale;
             control_center.on_mouse_up();
             notch.on_mouse_up();
             customize.on_mouse_up();
@@ -2457,10 +2582,42 @@ fn main() {
                     if d {
                         dirty = true;
                     }
-                    if let CustomizeAction::SetDockOpacity(op) = act {
-                        dock.dock_opacity = op;
-                        cfg.dock_opacity = op;
-                        control_center.dock_opacity = op;
+                    match act {
+                        CustomizeAction::SetDockOpacity(op) => {
+                            dock.dock_opacity = op;
+                            cfg.dock_opacity = op;
+                            control_center.dock_opacity = op;
+                        }
+                        CustomizeAction::SetUiScale(sc) => {
+                            let clamped = sc.clamp(0.75, 1.50);
+                            if (clamped - ui_scale).abs() > 0.001 {
+                                ui_scale = clamped;
+                                cfg.ui_scale = clamped;
+                                let (lw, lh) = logical_dims(phys_w, phys_h, ui_scale);
+                                screen_w = lw;
+                                screen_h = lh;
+                                sync_all_logical_sizes(
+                                    screen_w,
+                                    screen_h,
+                                    &mut menubar,
+                                    &mut dock,
+                                    &mut control_center,
+                                    &mut clock_popover,
+                                    &mut notch,
+                                    &mut start_menu,
+                                    &mut alt_tab,
+                                    &mut customize,
+                                    &mut hidden_apps,
+                                    &mut tray_apps,
+                                    &mut volume_osd,
+                                    &mut widgets,
+                                    &mut calc_app,
+                                    &mut notes_app,
+                                );
+                                dirty = true;
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 if !fullscreen_game && !lockscreen.locked && !alt_tab.open {
@@ -2477,7 +2634,13 @@ fn main() {
                         || (notifications.drawer_open && point_in_rect(cx, cy, notifications.drawer_rect(screen_w)));
                     let hit_desktop = widget_surface
                         .as_ref()
-                        .map(|ws| point_hits_desktop_or_hwnd(cx as i32, cy as i32, ws.hwnd()))
+                        .map(|ws| {
+                            point_hits_desktop_or_hwnd(
+                                (cx * ui_scale).round() as i32,
+                                (cy * ui_scale).round() as i32,
+                                ws.hwnd(),
+                            )
+                        })
                         .unwrap_or(true);
                     if widgets.picker_open
                         || widgets.edit_mode
@@ -2537,7 +2700,13 @@ fn main() {
                     || over_native_or_modal;
                 let hit_desktop = widget_surface
                     .as_ref()
-                    .map(|ws| point_hits_desktop_or_hwnd(cx as i32, cy as i32, ws.hwnd()))
+                    .map(|ws| {
+                        point_hits_desktop_or_hwnd(
+                            (cx * ui_scale).round() as i32,
+                            (cy * ui_scale).round() as i32,
+                            ws.hwnd(),
+                        )
+                    })
                     .unwrap_or(true);
                 let over_top_widgets = !fullscreen_game
                     && (widgets_on_top || (widget_surface.is_none() && !over_any_panel))
@@ -2561,7 +2730,7 @@ fn main() {
             || customize.is_dragging()
             || widgets.is_dragging()
             || control_center.active_slider.is_some()
-            || notch.dragging_volume;
+            || notch.is_dragging();
         let external_drag = lbutton_down && !self_dragging;
 
         if let Some(ws) = widget_surface.as_mut() {
@@ -2691,7 +2860,7 @@ fn main() {
             };
 
             if let Some(ws) = widget_surface.as_ref() {
-                if let Ok(wdc) = ws.begin_draw() {
+                if let Ok(wdc) = ws.begin_draw_scaled(ui_scale) {
                     if !fullscreen_game && !widgets_on_top {
                         widgets.render_widgets_only(wdc, &gpu.fonts, &svgs, &time_hm, &date_line);
                     }
@@ -2699,7 +2868,7 @@ fn main() {
                 }
             }
 
-            if let Ok(dc) = surface.begin_draw() {
+            if let Ok(dc) = surface.begin_draw_scaled(ui_scale) {
                 if !fullscreen_game {
                     if widget_surface.is_none() || widgets_on_top {
                         widgets.render_widgets_only(dc, &gpu.fonts, &svgs, &time_hm, &date_line);

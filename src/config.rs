@@ -82,6 +82,7 @@ pub struct PinnedApp {
 pub struct AppConfig {
     pub dock_opacity: f32,
     pub dock_blur_px: f32,
+    pub ui_scale: f32,
     pub icon_variant: IconVariant,
     pub font_mode: FontMode,
     pub lockscreen_clock: LockClockStyle,
@@ -97,6 +98,7 @@ impl Default for AppConfig {
         Self {
             dock_opacity: 0.72,
             dock_blur_px: 28.0,
+            ui_scale: 1.0,
             icon_variant: IconVariant::DarkMono,
             font_mode: FontMode::EditorialSerif,
             lockscreen_clock: LockClockStyle::EditorialSerif,
