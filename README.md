@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/akbarfitron/dot-os/releases/latest"><strong>⬇ Download Latest Installer (v1.1.7)</strong></a>
+  <a href="https://github.com/akbarfitron/dot-os/releases/latest"><strong>⬇ Download Latest Installer (v1.2.2)</strong></a>
   &nbsp;·&nbsp;
   <a href="RELEASE_NOTES.md">Release Notes</a>
   &nbsp;·&nbsp;
@@ -82,7 +82,7 @@ Unlike Electron or WebView2 desktop shells that spin up a hidden Chromium browse
 
 - **`<25 MB` idle RAM target** — live process telemetry available in **Settings → Profile & RAM**.
 - **Zero DLL injection** — safe for anti-cheat games, with a dedicated low-latency keyboard hook thread.
-- **`1.37 MB` standalone installer** — includes all 102 SVG icons and 4 bundled Nothing OS fonts offline.
+- **`1.46 MB` standalone installer** — includes all 182 SVG icons and 4 bundled Nothing OS fonts offline.
 
 ---
 
@@ -92,11 +92,12 @@ Unlike Electron or WebView2 desktop shells that spin up a hidden Chromium browse
 | :--- | :--- |
 | **Ultra-Lightweight (`<25 MB RAM`)** | Native Rust + Direct3D 11 + Direct2D + DirectComposition. No Electron, no WebView2 overhead. |
 | **25 Interactive Desktop Widgets** | Adaptive resizing (`1×1` → `2×1` → `2×2` or free corner drag), `16px` snap grid, rendered on the native DWM desktop layer (`Win+D` & smooth multi-window layering). |
-| **Dynamic Notch** | Live media control (GSMTC) with animated equalizer, Audio Output Switcher, Timer, Screen Capture (`ms-screensketch:`), and compact power buttons. |
-| **Dark Glass Dock & Menu Bar** | Toggle minimize/raise windows, live hover previews, 102 custom SVG icons with 4 style variants, and 4 bundled Nothing OS fonts (`NDOT 47`, `Geist`, `Geist Mono`, `Newsreader`). |
+| **Dynamic Notch** | Live media control (GSMTC) with animated equalizer, **WASAPI per-app volume mixer**, scrollable multi-output switcher, Timer, Screen Capture (`ms-screensketch:`), and compact power buttons. |
+| **Dark Glass Dock & Menu Bar** | Windows 11-style multi-window hover preview strip (per-window close & `+ New` / middle-click / Shift+click), **182 solid-fill SVG icons** with 4 style variants, and 4 bundled Nothing OS fonts (`NDOT 47`, `Geist`, `Geist Mono`, `Newsreader`). |
+| **Global UI Scale (`75%–150%`)** | Scale the entire interface cleanly with quick `100%` (1080p), `125%` (2K), and `150%` (4K) presets via Direct2D transform. |
 | **Built-in `EN \| ID` Language Switcher** | Switch between English and Indonesian right from the Settings header — saved automatically and applied instantly with no restart. |
 | **Automatic GitHub Update Checks** | Checks GitHub Releases quietly in the background on startup and displays a one-click **`UPDATE vX.Y.Z`** button inside Settings → Profile & RAM. |
-| **Gaming-Friendly** | Calm WhatsApp toast notifications with **`Alt+R`** quick reply and automatic fullscreen game detection. |
+| **Universal Top-Center Notifications** | Captures Windows 11 notifications (WhatsApp Web, Antigravity, Discord, etc.) via UI Automation with zero double banners, **`Alt+R`** quick reply, and fullscreen game awareness. |
 
 ---
 
@@ -124,7 +125,7 @@ Automatically downloads the latest release from GitHub, installs per user (no Ad
 ### Manual Installer
 
 1. Go to the [**Releases**](https://github.com/akbarfitron/dot-os/releases/latest) page.
-2. Download **`NothingDesktopOS-Setup-v1.1.7.exe`**.
+2. Download **`NothingDesktopOS-Setup-v1.2.2.exe`**.
 3. Run the installer — bundled fonts and icons install automatically per user.
 4. Starting from `v1.1.2`, future updates are detected automatically inside the app.
 
