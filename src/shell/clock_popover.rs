@@ -264,7 +264,7 @@ impl ClockPopover {
             }
 
             if let Ok(ffmt) = fonts.format(FONT_MONO, 9.5, true, true) {
-                let f: Vec<u16> = "KALENDER NOTHING  ·  ESC TUTUP".encode_utf16().collect();
+                let f: Vec<u16> = "DOTS.OS CALENDAR  ·  ESC CLOSE".encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(dc, &f, &ffmt, &D2D_RECT_F { left: px + 20.0, top: py + ph - 26.0, right: px + pw - 20.0, bottom: py + ph - 8.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
         }

@@ -39,9 +39,9 @@ pub struct StartMenuOverlay {
 
 const PINNED: [(&str, &str, &str); 8] = [
     ("files", "Explorer", "explorer.exe"),
-    ("settings", "Setelan", "ms-settings:"),
+    ("settings", "Settings", "ms-settings:"),
     ("browser", "Browser", "https://www.google.com"),
-    ("calculator", "Kalkulator", "calc.exe"),
+    ("calculator", "Calculator", "calc.exe"),
     ("clock", "Jam", "ms-clock:"),
     ("notes", "Notepad", "notepad.exe"),
     ("gallery", "Galeri", "ms-photos:"),
@@ -55,7 +55,7 @@ const CATEGORIES: [(&str, [(&str, &str, &str); 4]); 8] = [
             ("browser", "Browser", "https://www.google.com"),
             ("files", "Files", "explorer.exe"),
             ("notes", "Catatan", "notepad.exe"),
-            ("calendar", "Kalender", "outlookcal:"),
+            ("calendar", "Calendar", "outlookcal:"),
         ],
     ),
     (
@@ -70,8 +70,8 @@ const CATEGORIES: [(&str, [(&str, &str, &str); 4]); 8] = [
     (
         "Utilitas",
         [
-            ("calculator", "Kalkulator", "calc.exe"),
-            ("settings", "Setelan", "ms-settings:"),
+            ("calculator", "Calculator", "calc.exe"),
+            ("settings", "Settings", "ms-settings:"),
             ("snipping_tool", "Snipping Tool", "ms-screensketch:"),
             ("archive_7zip", "7-Zip", "7zFM.exe"),
         ],
@@ -118,7 +118,7 @@ const CATEGORIES: [(&str, [(&str, &str, &str); 4]); 8] = [
             ("monitor", "Task Manager", "taskmgr.exe"),
             ("nvidia", "Display Settings", "ms-settings:display"),
             ("tailscale", "Network", "ms-settings:network"),
-            ("lock", "Kunci Layar", "lock"),
+            ("lock", "Lock Screen", "lock"),
         ],
     ),
 ];
@@ -368,7 +368,7 @@ impl StartMenuOverlay {
             dc.DrawRoundedRectangle(&sr, if self.hovered_search { &hover_border } else { &border }, if self.hovered_search { 1.3 } else { 1.0 }, None);
             if let Ok(sfmt) = fonts.format(FONT_SANS, 12.5, false, false) {
                 let _ = sfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                let q: Vec<u16> = "●   Cari aplikasi, pengaturan, dan dokumen...   (Klik atau Alt+Space)".encode_utf16().collect();
+                let q: Vec<u16> = "●   Search apps, settings, and documents...   (Click or Alt+Space)".encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(dc, &q, &sfmt, &D2D_RECT_F { left: px + 44.0, top: py + 20.0, right: px + pw - 44.0, bottom: py + 62.0 }, if self.hovered_search { &white } else { &muted }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
 
@@ -376,7 +376,7 @@ impl StartMenuOverlay {
             if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
                 let h: Vec<u16> = "TERSEMAT  (PINNED)".encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(dc, &h, &hfmt, &D2D_RECT_F { left: px + 28.0, top: py + 76.0, right: px + 300.0, bottom: py + 92.0 }, &red, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-                let h2: Vec<u16> = "SEMUA APLIKASI  ·  TAMPILAN: KATEGORI".encode_utf16().collect();
+                let h2: Vec<u16> = "ALL APPS  ·  VIEW: CATEGORIES".encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(dc, &h2, &hfmt, &D2D_RECT_F { left: px + 28.0, top: py + 190.0, right: px + 460.0, bottom: py + 208.0 }, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
 

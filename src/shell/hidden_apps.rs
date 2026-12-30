@@ -397,7 +397,7 @@ impl HiddenAppsOverlay {
             );
             if let Ok(hfmt) = fonts.format(FONT_MONO, 10.5, true, false) {
                 let _ = hfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                let title = format!("APLIKASI TERSEMBUNYI  ({})", self.items.len());
+                let title = format!("HIDDEN APPS  ({})", self.items.len());
                 let tu: Vec<u16> = title.encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(dc, &tu, &hfmt, &D2D_RECT_F { left: px + 34.0, top: py + 12.0, right: px + pw - 44.0, bottom: py + 36.0 }, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
@@ -421,7 +421,7 @@ impl HiddenAppsOverlay {
             dc.FillRoundedRectangle(&hide_rr, if self.hovered_hide_btn { &white } else { &card });
             dc.DrawRoundedRectangle(&hide_rr, if self.hovered_hide_btn { &red } else { &border }, 1.2, None);
             if let Ok(bfmt) = fonts.format(FONT_MONO, 10.5, true, true) {
-                let txt: Vec<u16> = "SEMBUNYIKAN APP AKTIF  ·  CTRL+ALT+H".encode_utf16().collect();
+                let txt: Vec<u16> = "HIDE ACTIVE APP  ·  CTRL+ALT+H".encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(dc, &txt, &bfmt, &hide_rr.rect, if self.hovered_hide_btn { &black } else { &white }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
 
@@ -434,7 +434,7 @@ impl HiddenAppsOverlay {
             if self.items.is_empty() {
                 if let Some(ref fmt) = sub_fmt {
                     let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    let empty: Vec<u16> = "Belum ada jendela disembunyikan · Tetap jalan di latar belakang".encode_utf16().collect();
+                    let empty: Vec<u16> = "No hidden windows yet · Apps keep running in background".encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(dc, &empty, fmt, &D2D_RECT_F { left: px + 18.0, top: list_top, right: px + pw - 18.0, bottom: list_top + 44.0 }, &muted, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
             } else {
@@ -486,7 +486,7 @@ impl HiddenAppsOverlay {
                 dc.FillRoundedRectangle(&ra_rr, if self.hovered_restore_all { &red } else { &card });
                 dc.DrawRoundedRectangle(&ra_rr, &red, 1.3, None);
                 if let Some(ref fmt) = pill_fmt {
-                    let ra: Vec<u16> = "RESTORE SEMUA JENDELA".encode_utf16().collect();
+                    let ra: Vec<u16> = "RESTORE ALL WINDOWS".encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(dc, &ra, fmt, &ra_rr.rect, if self.hovered_restore_all { &white } else { &red }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
             }

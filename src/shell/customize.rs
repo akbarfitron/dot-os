@@ -158,7 +158,12 @@ impl CustomizeStudio {
             lang: cfg.language,
             dock_opacity: cfg.dock_opacity,
             ui_scale: cfg.ui_scale.clamp(0.75, 1.50),
-            status_line: "Siap — perubahan langsung aktif & tersimpan otomatis.".to_string(),
+            status_line: tr(
+                cfg.language,
+                "Siap — perubahan langsung aktif & tersimpan otomatis.",
+                "Ready — changes apply live and save automatically.",
+            )
+            .to_string(),
             dragging_opacity: false,
             dragging_scale: false,
             dragging_window: false,
@@ -929,7 +934,13 @@ impl CustomizeStudio {
             if self.active_section == 0 {
                 // Dedicated `Profil & RAM` Hardware + Live Memory Telemetry view
                 if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
-                    let h1: Vec<u16> = "01 · SPESIFIKASI PERANGKAT PC (REAL-TIME)".encode_utf16().collect();
+                    let h1: Vec<u16> = tr(
+                        self.lang,
+                        "01 · SPESIFIKASI PERANGKAT PC (REAL-TIME)",
+                        "01 · PC HARDWARE SPECS (REAL-TIME)",
+                    )
+                    .encode_utf16()
+                    .collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &h1,
@@ -949,10 +960,10 @@ impl CustomizeStudio {
                 // 2x2 Spec Bento Cards
                 let col_w = (cw - 12.0) * 0.5;
                 let spec_cards = [
-                    ("PROSESOR (CPU)", self.specs.cpu.as_str()),
-                    ("GRAFIS (GPU)", self.specs.gpu.as_str()),
-                    ("SISTEM OPERASI", self.specs.os_version.as_str()),
-                    ("LAYAR & THREAD", self.specs.display.as_str()),
+                    (tr(self.lang, "PROSESOR (CPU)", "PROCESSOR (CPU)"), self.specs.cpu.as_str()),
+                    (tr(self.lang, "GRAFIS (GPU)", "GRAPHICS (GPU)"), self.specs.gpu.as_str()),
+                    (tr(self.lang, "SISTEM OPERASI", "OPERATING SYSTEM"), self.specs.os_version.as_str()),
+                    (tr(self.lang, "LAYAR & THREAD", "DISPLAY & THREADS"), self.specs.display.as_str()),
                 ];
                 let lbl_fmt = fonts.format(FONT_MONO, 9.5, true, false).ok();
                 let val_fmt = fonts.format(FONT_SANS, 12.0, true, false).ok();
@@ -1011,9 +1022,13 @@ impl CustomizeStudio {
 
                 // Live System RAM Telemetry Card
                 if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
-                    let h2: Vec<u16> = "02 · PENGGUNAAN RAM SISTEM (LIVE · TIAP 2 DETIK)"
-                        .encode_utf16()
-                        .collect();
+                    let h2: Vec<u16> = tr(
+                        self.lang,
+                        "02 · PENGGUNAAN RAM SISTEM (LIVE · TIAP 2 DETIK)",
+                        "02 · LIVE SYSTEM RAM USAGE (EVERY 2S)",
+                    )
+                    .encode_utf16()
+                    .collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &h2,
@@ -1127,8 +1142,12 @@ impl CustomizeStudio {
 
                 if let Ok(mfmt) = fonts.format(FONT_MONO, 9.5, true, false) {
                     let note: Vec<u16> = format!(
-                        "TERPAKAI {:.1} GB  ·  TERSEDIA {:.1} GB  ·  TOTAL {:.1} GB",
-                        self.ram.used_gb, self.ram.avail_gb, self.ram.total_gb
+                        "{} {:.1} GB  ·  {} {:.1} GB  ·  TOTAL {:.1} GB",
+                        tr(self.lang, "TERPAKAI", "USED"),
+                        self.ram.used_gb,
+                        tr(self.lang, "TERSEDIA", "AVAILABLE"),
+                        self.ram.avail_gb,
+                        self.ram.total_gb
                     )
                     .encode_utf16()
                     .collect();
@@ -1164,8 +1183,10 @@ impl CustomizeStudio {
 
                 if let Ok(lfmt) = fonts.format(FONT_MONO, 9.5, true, false) {
                     let lbl: Vec<u16> = format!(
-                        "JEJAK MEMORI DOT-OS v{} (PROSES INI)",
-                        env!("CARGO_PKG_VERSION")
+                        "{} v{} ({})",
+                        tr(self.lang, "JEJAK MEMORI DOT-OS", "DOTS.OS MEMORY FOOTPRINT"),
+                        env!("CARGO_PKG_VERSION"),
+                        tr(self.lang, "PROSES INI", "THIS PROCESS")
                     )
                     .encode_utf16()
                     .collect();
@@ -1234,14 +1255,14 @@ impl CustomizeStudio {
                 if let Ok(bfmt) = fonts.format(FONT_MONO, 9.5, true, true) {
                     let label = if self.update_busy {
                         if has_upd {
-                            "MENGUNDUH...".to_string()
+                            tr(self.lang, "MENGUNDUH...", "DOWNLOADING...").to_string()
                         } else {
-                            "MENGECEK...".to_string()
+                            tr(self.lang, "MENGECEK...", "CHECKING...").to_string()
                         }
                     } else if let Some(ref tag) = self.update_available {
                         format!("UPDATE {tag}")
                     } else {
-                        "CEK UPDATE".to_string()
+                        tr(self.lang, "CEK UPDATE", "CHECK UPDATE").to_string()
                     };
                     let bt: Vec<u16> = label.encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(
@@ -1263,7 +1284,13 @@ impl CustomizeStudio {
             } else {
                 // Customize & Optimizer Controls (Sections 1..=4)
                 if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
-                    let h1: Vec<u16> = "01 · VARIASI PAKET IKON NOTHING (LIVE)".encode_utf16().collect();
+                    let h1: Vec<u16> = tr(
+                        self.lang,
+                        "01 · VARIASI PAKET IKON NOTHING (LIVE)",
+                        "01 · ICON PACK VARIANT (LIVE)",
+                    )
+                    .encode_utf16()
+                    .collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &h1,
@@ -1280,7 +1307,8 @@ impl CustomizeStudio {
                     );
 
                     let h2: Vec<u16> = format!(
-                        "02 · TRANSPARANSI DOCK GLASS  ({:.0}%)",
+                        "02 · {}  ({:.0}%)",
+                        tr(self.lang, "TRANSPARANSI DOCK GLASS", "DOCK GLASS OPACITY"),
                         self.dock_opacity * 100.0
                     )
                     .encode_utf16()
@@ -1300,9 +1328,13 @@ impl CustomizeStudio {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
 
-                    let h3: Vec<u16> = "03 · GAYA FONT SISTEM & JAM LAYAR KUNCI"
-                        .encode_utf16()
-                        .collect();
+                    let h3: Vec<u16> = tr(
+                        self.lang,
+                        "03 · GAYA FONT SISTEM & JAM LAYAR KUNCI",
+                        "03 · SYSTEM FONT & LOCKSCREEN CLOCK",
+                    )
+                    .encode_utf16()
+                    .collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &h3,
@@ -1340,9 +1372,13 @@ impl CustomizeStudio {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
 
-                    let h5: Vec<u16> = "05 · OPTIMIZER RAM ALA ATLAS OS (100% REVERSIBLE)"
-                        .encode_utf16()
-                        .collect();
+                    let h5: Vec<u16> = tr(
+                        self.lang,
+                        "05 · OPTIMIZER RAM ALA ATLAS OS (100% REVERSIBLE)",
+                        "05 · ATLAS-STYLE RAM OPTIMIZER (100% REVERSIBLE)",
+                    )
+                    .encode_utf16()
+                    .collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &h5,
@@ -1431,7 +1467,11 @@ impl CustomizeStudio {
                 };
                 let sl_hovered = self.hovered_zone == Some(30) || self.dragging_opacity;
                 dc.FillRoundedRectangle(&sl_tr, if sl_hovered { &card_hover } else { &card });
-                let sl_lbl = format!("OPASITAS KACA  {:.0}%", self.dock_opacity * 100.0);
+                let sl_lbl = format!(
+                    "{}  {:.0}%",
+                    tr(self.lang, "OPASITAS KACA", "GLASS OPACITY"),
+                    self.dock_opacity * 100.0
+                );
                 let sl_u16: Vec<u16> = sl_lbl.encode_utf16().collect();
                 let mfmt_center = fonts.format(FONT_MONO, 10.0, true, true).ok();
                 if let Some(ref fmt) = mfmt_center {
@@ -1640,13 +1680,17 @@ impl CustomizeStudio {
                 let hint = if self.ui_scale <= 0.90 {
                     "COMPACT"
                 } else if self.ui_scale <= 1.12 {
-                    "1080P STANDAR"
+                    tr(self.lang, "1080P STANDAR", "1080P STANDARD")
                 } else if self.ui_scale <= 1.35 {
                     "2K / 1440P"
                 } else {
-                    "4K / BESAR"
+                    tr(self.lang, "4K / BESAR", "4K / LARGE")
                 };
-                let sc_lbl = format!("SKALA UI  {:.0}%  ·  {hint}", self.ui_scale * 100.0);
+                let sc_lbl = format!(
+                    "{}  {:.0}%  ·  {hint}",
+                    tr(self.lang, "SKALA UI", "UI SCALE"),
+                    self.ui_scale * 100.0
+                );
                 let sc_u16: Vec<u16> = sc_lbl.encode_utf16().collect();
                 if let Some(ref fmt) = mfmt_center {
                     ID2D1RenderTarget::DrawText(dc, &sc_u16, fmt, &sc_tr.rect, &white, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
@@ -1683,7 +1727,13 @@ impl CustomizeStudio {
 
                 // Atlas Optimizer Summary + Apply / Restore Buttons
                 if let Ok(sfmt) = fonts.format(FONT_SANS, 11.0, false, false) {
-                    let info: Vec<u16> = "Matikan Windows Widgets/WebView2, Copilot & Background Apps secara aman\ndengan backup otomatis di %APPDATA%\\NothingDesktopOS\\optimizer-backup.json.".encode_utf16().collect();
+                    let info: Vec<u16> = tr(
+                        self.lang,
+                        "Matikan Windows Widgets/WebView2, Copilot & Background Apps secara aman\ndengan backup otomatis di %APPDATA%\\NothingDesktopOS\\optimizer-backup.json.",
+                        "Safely disable Windows Widgets/WebView2, Copilot & Background Apps\nwith automatic backup in %APPDATA%\\NothingDesktopOS\\optimizer-backup.json.",
+                    )
+                    .encode_utf16()
+                    .collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &info,
@@ -1729,8 +1779,20 @@ impl CustomizeStudio {
                 dc.FillRoundedRectangle(&b2, if b2_hov { &red } else { &card });
                 dc.DrawRoundedRectangle(&b2, &red, 1.3, None);
                 if let Ok(bfmt) = fonts.format(FONT_MONO, 10.5, true, true) {
-                    let t1: Vec<u16> = "TERAPKAN OPTIMIZER RAM".encode_utf16().collect();
-                    let t2: Vec<u16> = "PULIHKAN DEFAULT WINDOWS".encode_utf16().collect();
+                    let t1: Vec<u16> = tr(
+                        self.lang,
+                        "TERAPKAN OPTIMIZER RAM",
+                        "APPLY RAM OPTIMIZER",
+                    )
+                    .encode_utf16()
+                    .collect();
+                    let t2: Vec<u16> = tr(
+                        self.lang,
+                        "PULIHKAN DEFAULT WINDOWS",
+                        "RESTORE WINDOWS DEFAULTS",
+                    )
+                    .encode_utf16()
+                    .collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &t1,

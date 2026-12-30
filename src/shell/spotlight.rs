@@ -806,9 +806,9 @@ impl SpotlightOverlay {
                 draw_text(
                     dc,
                     if self.hovered_math {
-                        "KALKULATOR INSTAN  ·  KLIK UNTUK SALIN"
+                        "INSTANT CALCULATOR  ·  CLICK TO COPY"
                     } else {
-                        "KALKULATOR INSTAN"
+                        "INSTANT CALCULATOR"
                     },
                     &calc_tag_fmt,
                     &red_brush,

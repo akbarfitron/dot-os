@@ -5,6 +5,21 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.3 — 30 Desember 2026
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.3.exe`
+
+### Perbaikan & Fitur Baru
+- **Notifikasi Real-Time Universal (Semua Aplikasi Windows, Bukan Cuma Total Unread WA):**
+  - `src/shell/wa_listener.rs` kini membaca langsung stream notifikasi real-time Windows (`wpndatabase.db-wal`) setiap `300ms` — menangkap **teks pesan asli & pengirim real-time** untuk WhatsApp Web, **Antigravity** (approval / agent finished), NVIDIA, Discord, Chrome/Brave/Edge, Steam, Telegram, Slack, dan notifikasi sistem lainnya.
+  - Menambahkan ikon khusus notifikasi **`bell.svg`** (Phosphor Fill asli) untuk notifikasi umum + pemetaan ikon per aplikasi (`antigravity.svg`, `nvidia.svg`, `discord.svg`, `chrome.svg`, `steam.svg`, dll.) sehingga ikon yang muncul tidak lagi selalu WhatsApp.
+- **Nothing Notes: Blok Teks, Select All (`Ctrl+A`), & Dialog `Save As` Windows Asli:**
+  - Mendukung **drag-select (blok teks dengan mouse)** dengan highlight merah Nothing, **`Ctrl+A` (Select All)**, **`Ctrl+C`** (salin teks yang diblok), serta menimpa/menghapus teks terpilih saat mengetik, `Backspace`, `Delete`, atau `Ctrl+V`.
+  - Tombol **`SAVE AS`** (dan `Ctrl+S`) kini membuka dialog **Windows Save As** asli (`.txt` / `.md` / `*.*`) untuk menyimpan catatan ke folder mana pun di PC (tetap disertai auto-save otomatis).
+- **Bahasa Inggris sebagai Default (`English by Default`) & Terjemahan Menyeluruh (`ID | EN`):**
+  - Bahasa default diubah ke **English (`Language::En`)** dan terjemahan `ID | EN` kini mencakup **Setelan (Profil & RAM, Optimizer, Slider)**, **Notes**, **Dock**, **Notch**, **Notifications**, **Start Menu**, **Spotlight**, **Calendar**, **Hidden Apps**, dan **Background Tray**.
+
+---
+
 ## v1.2.2 — 29 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.2.2.exe`
 

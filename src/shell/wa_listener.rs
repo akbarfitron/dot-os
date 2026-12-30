@@ -1,18 +1,21 @@
-//! Universal Windows 11 Notification & WhatsApp Watcher (anti-cheat safe, zero DLL injection).
-//! Captures ALL incoming Windows 11 toast banners (WhatsApp Web, Antigravity, Chrome/Brave/Edge,
-//! Discord, system alerts, etc.) via UI Automation (`IUIAutomation`) on `Windows.UI.Core.CoreWindow`,
-//! immediately hides the native Windows banner so DOTS.OS is the single clean notification UI,
-//! and keeps a WhatsApp window-title unread fallback.
+//! Real-Time Universal Windows 11 Notification Watcher (anti-cheat safe, zero DLL injection).
+//! 1. Monitors `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db-wal` in real time (~300ms)
+//!    to capture EVERY incoming Windows notification (WhatsApp Web, Antigravity, Discord, NVIDIA,
+//!    Chrome/Brave/Edge, Steam, system alerts, etc.) with exact real-time sender & message text
+//!    (zero SQLite dependency, zero MSIX requirement!).
+//! 2. Immediately hides native Windows 11 toast `CoreWindow` banners so DOTS.OS is the single UI.
+//! 3. Maps each app to its authentic solid-fill SVG icon (falling back to dedicated `bell.svg`).
 
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashSet;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
-};
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, TreeScope_Subtree};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible, ShowWindow,
     SW_HIDE,
@@ -20,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::shell::alt_tab::map_exe_and_title_to_svg;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IncomingWaToast {
     pub app_name: String,
     pub sender: String,
@@ -28,82 +31,168 @@ pub struct IncomingWaToast {
     pub icon_svg: String,
 }
 
-fn is_toast_chrome_noise(s: &str) -> bool {
-    let l = s.trim().to_ascii_lowercase();
-    if l.is_empty() || l.len() > 240 {
-        return true;
-    }
-    matches!(
-        l.as_str(),
-        "new notification"
-            | "pemberitahuan baru"
-            | "notification"
-            | "pemberitahuan"
-            | "close"
-            | "tutup"
-            | "dismiss"
-            | "tutup pemberitahuan"
-            | "close notification"
-            | "settings"
-            | "pengaturan"
-            | "more options"
-            | "opsi lainnya"
-            | "expand"
-            | "perluas"
-            | "collapse"
-            | "ciutkan"
-            | "scroll"
-            | "vertical"
-            | "horizontal"
-    )
+fn decode_xml_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
 }
 
-pub fn parse_uia_toast_lines(raw_lines: &[String]) -> Option<IncomingWaToast> {
-    let mut lines: Vec<String> = Vec::new();
-    for raw in raw_lines {
-        let trimmed = raw.trim();
-        if is_toast_chrome_noise(trimmed) {
-            continue;
-        }
-        if lines
-            .last()
-            .is_some_and(|prev| prev.eq_ignore_ascii_case(trimmed))
-        {
-            continue;
-        }
-        lines.push(trimmed.to_string());
+fn classify_toast_app_and_icon(raw_xml: &str, texts: &[String]) -> (String, String) {
+    let joined = format!(
+        "{} {}",
+        raw_xml.to_ascii_lowercase(),
+        texts.join(" ").to_ascii_lowercase()
+    );
+    if joined.contains("whatsapp") || joined.contains("wa.me") {
+        return ("WhatsApp".to_string(), "whatsapp.svg".to_string());
     }
-    if lines.is_empty() {
+    if joined.contains("antigravity") {
+        return ("Antigravity".to_string(), "antigravity.svg".to_string());
+    }
+    if joined.contains("nvidia") || joined.contains("geforce") || joined.contains("nvapp") {
+        return ("NVIDIA".to_string(), "nvidia.svg".to_string());
+    }
+    if joined.contains("discord") {
+        return ("Discord".to_string(), "discord.svg".to_string());
+    }
+    if joined.contains("telegram") {
+        return ("Telegram".to_string(), "telegram.svg".to_string());
+    }
+    if joined.contains("slack") {
+        return ("Slack".to_string(), "slack.svg".to_string());
+    }
+    if joined.contains("steam") {
+        return ("Steam".to_string(), "steam.svg".to_string());
+    }
+    if joined.contains("valorant") {
+        return ("VALORANT".to_string(), "valorant.svg".to_string());
+    }
+    if joined.contains("riot") {
+        return ("Riot".to_string(), "riot.svg".to_string());
+    }
+    if joined.contains("spotify") {
+        return ("Spotify".to_string(), "spotify.svg".to_string());
+    }
+    if joined.contains("chrome") {
+        return ("Chrome".to_string(), "chrome.svg".to_string());
+    }
+    if joined.contains("brave") {
+        return ("Brave".to_string(), "browser.svg".to_string());
+    }
+    if joined.contains("msedge") || joined.contains("microsoft edge") {
+        return ("Edge".to_string(), "microsoft_edge.svg".to_string());
+    }
+    if joined.contains("security") || joined.contains("defender") {
+        return ("Security".to_string(), "windows_security.svg".to_string());
+    }
+    if joined.contains("outlook") || joined.contains("mail") {
+        return ("Mail".to_string(), "microsoft_outlook.svg".to_string());
+    }
+
+    // Try mapping first text if it matches a known app, otherwise use dedicated `bell.svg`!
+    if let Some(first) = texts.first() {
+        let stem = map_exe_and_title_to_svg(first, first);
+        if stem != "monitor" && stem != "terminal" {
+            return (first.clone(), format!("{stem}.svg"));
+        }
+    }
+    ("Notification".to_string(), "bell.svg".to_string())
+}
+
+/// Extracts `<toast ...>...</toast>` XML payloads from raw bytes (e.g. `wpndatabase.db-wal`).
+pub fn extract_toasts_from_wal_bytes(bytes: &[u8]) -> Vec<IncomingWaToast> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+
+    while let Some(rel_start) = text[pos..].find("<toast") {
+        let start = pos + rel_start;
+        let Some(rel_end) = text[start..].find("</toast>") else {
+            break;
+        };
+        let end = start + rel_end + "</toast>".len();
+        let xml = &text[start..end];
+        pos = end;
+
+        if xml.len() > 8192 {
+            continue;
+        }
+        if let Some(parsed) = parse_toast_xml(xml) {
+            out.push(parsed);
+        }
+    }
+    out
+}
+
+/// Parses a single Windows `<toast>...</toast>` XML payload into `(app_name, sender, body, icon_svg)`.
+pub fn parse_toast_xml(xml: &str) -> Option<IncomingWaToast> {
+    let mut texts: Vec<String> = Vec::new();
+    let mut p = 0usize;
+    while let Some(rel) = xml[p..].find("<text") {
+        let t_start = p + rel;
+        let Some(gt_rel) = xml[t_start..].find('>') else {
+            break;
+        };
+        let content_start = t_start + gt_rel + 1;
+        // Skip self-closing `<text .../>`
+        if xml[t_start..content_start].ends_with("/>") {
+            p = content_start;
+            continue;
+        }
+        let Some(close_rel) = xml[content_start..].find("</text>") else {
+            break;
+        };
+        let raw_val = &xml[content_start..content_start + close_rel];
+        let val = decode_xml_entities(raw_val).trim().to_string();
+        if !val.is_empty() {
+            texts.push(val);
+        }
+        p = content_start + close_rel + "</text>".len();
+    }
+
+    if texts.is_empty() {
         return None;
     }
 
-    let (app_name, sender, body) = if lines.len() >= 3 {
-        (lines[0].clone(), lines[1].clone(), lines[2].clone())
-    } else if lines.len() == 2 {
-        (lines[0].clone(), lines[0].clone(), lines[1].clone())
+    let (app_name, icon_svg) = classify_toast_app_and_icon(xml, &texts);
+    let (sender, body) = if texts.len() >= 2 {
+        (texts[0].clone(), texts[1..].join(" · "))
     } else {
-        ("System".to_string(), lines[0].clone(), "Notifikasi baru masuk".to_string())
-    };
-
-    let combined = format!("{app_name} {sender} {body}").to_ascii_lowercase();
-    let (norm_app, icon_svg) = if combined.contains("whatsapp") || combined.contains("web.whatsapp") {
-        ("WhatsApp".to_string(), "whatsapp.svg".to_string())
-    } else if combined.contains("antigravity") {
-        ("Antigravity".to_string(), "antigravity.svg".to_string())
-    } else {
-        let stem = map_exe_and_title_to_svg(&app_name, &sender);
-        (app_name, format!("{stem}.svg"))
+        (app_name.clone(), texts[0].clone())
     };
 
     Some(IncomingWaToast {
-        app_name: norm_app,
+        app_name,
         sender,
         body,
         icon_svg,
     })
 }
 
-unsafe extern "system" fn find_win_toast_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+fn toast_hash(t: &IncomingWaToast) -> u64 {
+    let mut h = DefaultHasher::new();
+    t.app_name.hash(&mut h);
+    t.sender.hash(&mut h);
+    t.body.hash(&mut h);
+    h.finish()
+}
+
+fn wpn_wal_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(
+        PathBuf::from(base)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Notifications")
+            .join("wpndatabase.db-wal"),
+    )
+}
+
+unsafe extern "system" fn hide_win_toast_cb(hwnd: HWND, _lparam: LPARAM) -> BOOL {
     if !IsWindowVisible(hwnd).as_bool() {
         return BOOL(1);
     }
@@ -127,164 +216,82 @@ unsafe extern "system" fn find_win_toast_cb(hwnd: HWND, lparam: LPARAM) -> BOOL 
     }
     let title = String::from_utf16_lossy(&tbuf[..copied as usize]).to_ascii_lowercase();
     if title.contains("notification") || title.contains("pemberitahuan") {
-        let out = &mut *(lparam.0 as *mut Option<HWND>);
-        *out = Some(hwnd);
-        return BOOL(0);
+        let _ = ShowWindow(hwnd, SW_HIDE);
     }
     BOOL(1)
 }
 
-fn find_visible_windows_toast_hwnd() -> Option<HWND> {
-    let mut found: Option<HWND> = None;
+fn suppress_native_windows_toast_banner() {
     unsafe {
-        let _ = EnumWindows(
-            Some(find_win_toast_cb),
-            LPARAM(&mut found as *mut Option<HWND> as isize),
-        );
+        let _ = EnumWindows(Some(hide_win_toast_cb), LPARAM(0));
     }
-    found
 }
 
-fn read_toast_uia_lines(uia: &IUIAutomation, hwnd: HWND) -> Vec<String> {
-    let mut lines = Vec::new();
-    unsafe {
-        let Ok(root) = uia.ElementFromHandle(hwnd) else {
-            return lines;
-        };
-        let Ok(cond) = uia.CreateTrueCondition() else {
-            return lines;
-        };
-        let Ok(arr) = root.FindAll(TreeScope_Subtree, &cond) else {
-            return lines;
-        };
-        let count = arr.Length().unwrap_or(0).min(40);
-        for i in 0..count {
-            if let Ok(el) = arr.GetElement(i) {
-                if let Ok(name) = el.CurrentName() {
-                    let s = name.to_string();
-                    if !s.trim().is_empty() {
-                        lines.push(s);
-                    }
-                }
-            }
-        }
-    }
-    lines
-}
-
-/// Spawns a low-overhead background thread that captures ALL Windows 11 toast notifications
-/// (WhatsApp Web, Antigravity, Discord, system alerts, etc.) via UIA and hides the native
-/// Windows banner so only DOTS.OS displays notifications.
+/// Spawns a lightweight background watcher that reads real-time Windows notifications from
+/// `wpndatabase.db-wal` (all apps: WhatsApp Web, Antigravity, NVIDIA, Discord, Chrome, etc.)
+/// and suppresses native Windows toast banners so only DOTS.OS displays notifications.
 pub fn spawn_wa_notification_watcher() -> Receiver<IncomingWaToast> {
     let (tx, rx) = mpsc::channel();
     let _ = thread::Builder::new()
         .name("nothing-os-notif-watcher".to_string())
         .spawn(move || {
-            let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-            let uia: Option<IUIAutomation> =
-                unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL).ok() };
+            let wal_path = wpn_wal_path();
+            let mut seen_hashes: HashSet<u64> = HashSet::new();
+            let mut last_len: u64 = 0;
+            let mut last_mtime: Option<SystemTime> = None;
 
-            let mut last_sig = String::new();
-            let mut last_sig_time = Instant::now() - Duration::from_secs(30);
-            let mut last_title_poll = Instant::now();
-            let mut last_wa_unread: u32 = detect_whatsapp_title_unread_count();
-
-            loop {
-                thread::sleep(Duration::from_millis(180));
-
-                // 1) Primary universal path: Windows 11 native toast CoreWindow via UIA
-                if let Some(toast_hwnd) = find_visible_windows_toast_hwnd() {
-                    if let Some(ref auto) = uia {
-                        let lines = read_toast_uia_lines(auto, toast_hwnd);
-                        if let Some(toast) = parse_uia_toast_lines(&lines) {
-                            // Suppress native Windows banner immediately so user only sees DOTS.OS!
-                            unsafe {
-                                let _ = ShowWindow(toast_hwnd, SW_HIDE);
-                            }
-                            let sig = format!("{}|{}|{}", toast.app_name, toast.sender, toast.body);
-                            let now = Instant::now();
-                            if sig != last_sig || now.duration_since(last_sig_time) > Duration::from_secs(6) {
-                                last_sig = sig;
-                                last_sig_time = now;
-                                if tx.send(toast).is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
+            // Seed existing WAL toasts so we never replay old notifications on launch.
+            if let Some(ref p) = wal_path {
+                if let Ok(meta) = fs::metadata(p) {
+                    last_len = meta.len();
+                    last_mtime = meta.modified().ok();
                 }
-
-                // 2) Fallback path (~2.2s): WhatsApp unread count in window title `(1) WhatsApp`
-                if last_title_poll.elapsed() >= Duration::from_millis(2200) {
-                    last_title_poll = Instant::now();
-                    let cur_unread = detect_whatsapp_title_unread_count();
-                    if cur_unread > last_wa_unread {
-                        let diff = cur_unread - last_wa_unread;
-                        let body = if diff == 1 {
-                            "1 pesan baru masuk · Tekan Alt+R untuk balas".to_string()
-                        } else {
-                            format!("{diff} pesan baru masuk · Tekan Alt+R untuk balas")
-                        };
-                        // Avoid duplicating if UIA just caught a WhatsApp toast < 4s ago
-                        if last_sig_time.elapsed() > Duration::from_secs(4) {
-                            if tx
-                                .send(IncomingWaToast {
-                                    app_name: "WhatsApp".to_string(),
-                                    sender: "WhatsApp".to_string(),
-                                    body,
-                                    icon_svg: "whatsapp.svg".to_string(),
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
+                if let Ok(bytes) = fs::read(p) {
+                    for t in extract_toasts_from_wal_bytes(&bytes) {
+                        seen_hashes.insert(toast_hash(&t));
                     }
-                    last_wa_unread = cur_unread;
                 }
             }
 
-            if com_ok {
-                unsafe { CoUninitialize() };
+            loop {
+                thread::sleep(Duration::from_millis(300));
+                suppress_native_windows_toast_banner();
+
+                let Some(ref p) = wal_path else {
+                    continue;
+                };
+                let Ok(meta) = fs::metadata(p) else {
+                    continue;
+                };
+                let cur_len = meta.len();
+                let cur_mtime = meta.modified().ok();
+                if cur_len == last_len && cur_mtime == last_mtime {
+                    continue;
+                }
+                last_len = cur_len;
+                last_mtime = cur_mtime;
+
+                let Ok(bytes) = fs::read(p) else {
+                    continue;
+                };
+                // Scan tail (last 512 KB) for newly appended real-time toast XML payloads
+                let tail_start = bytes.len().saturating_sub(512 * 1024);
+                let toasts = extract_toasts_from_wal_bytes(&bytes[tail_start..]);
+                for t in toasts {
+                    let h = toast_hash(&t);
+                    if seen_hashes.insert(h) {
+                        if seen_hashes.len() > 2048 {
+                            seen_hashes.clear();
+                            seen_hashes.insert(h);
+                        }
+                        if tx.send(t).is_err() {
+                            return;
+                        }
+                    }
+                }
             }
         });
     rx
-}
-
-fn parse_wa_unread_from_title(title: &str) -> Option<u32> {
-    if !title.to_lowercase().contains("whatsapp") {
-        return None;
-    }
-    let start = title.find('(')?;
-    let end = title[start + 1..].find(')')?;
-    title[start + 1..start + 1 + end].trim().parse::<u32>().ok()
-}
-
-unsafe extern "system" fn find_wa_title_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    if !IsWindowVisible(hwnd).as_bool() {
-        return BOOL(1);
-    }
-    let out = &mut *(lparam.0 as *mut u32);
-    let len = GetWindowTextLengthW(hwnd);
-    if len > 0 && len < 256 {
-        let mut buf = [0u16; 256];
-        let copied = GetWindowTextW(hwnd, &mut buf);
-        if copied > 0 {
-            let title = String::from_utf16_lossy(&buf[..copied as usize]);
-            if let Some(cnt) = parse_wa_unread_from_title(&title) {
-                *out = (*out).max(cnt);
-            }
-        }
-    }
-    BOOL(1)
-}
-
-fn detect_whatsapp_title_unread_count() -> u32 {
-    let mut best = 0u32;
-    unsafe {
-        let _ = EnumWindows(Some(find_wa_title_cb), LPARAM(&mut best as *mut u32 as isize));
-    }
-    best
 }
 
 #[cfg(test)]
@@ -292,35 +299,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_whatsapp_unread_badge_from_window_title() {
-        assert_eq!(parse_wa_unread_from_title("(3) WhatsApp"), Some(3));
-        assert_eq!(parse_wa_unread_from_title("(12) WhatsApp — Brave"), Some(12));
-        assert_eq!(parse_wa_unread_from_title("WhatsApp"), None);
-        assert_eq!(parse_wa_unread_from_title("(2) Discord"), None);
-    }
-
-    #[test]
-    fn parses_uia_toast_lines_for_wa_web_and_antigravity() {
-        let wa = parse_uia_toast_lines(&[
-            "New notification".into(),
-            "Google Chrome".into(),
-            "web.whatsapp.com · Budi".into(),
-            "Gas mabar sekarang!".into(),
-            "Close".into(),
-        ])
-        .expect("should parse WA Web toast");
-        assert_eq!(wa.app_name, "WhatsApp");
-        assert_eq!(wa.icon_svg, "whatsapp.svg");
-        assert_eq!(wa.body, "Gas mabar sekarang!");
-
-        let ag = parse_uia_toast_lines(&[
-            "Antigravity".into(),
-            "Approval needed".into(),
-            "Run cargo test in F:\\NOTHING-OS?".into(),
-        ])
-        .expect("should parse Antigravity toast");
+    fn parses_real_time_windows_toast_xml_for_all_apps_with_distinct_icons() {
+        let ag_xml = r#"<toast><visual><binding template="ToastGeneric"><text>Antigravity</text><text>Agent finished: DOTS OS HERO</text></binding></visual></toast>"#;
+        let ag = parse_toast_xml(ag_xml).expect("Antigravity XML should parse");
         assert_eq!(ag.app_name, "Antigravity");
+        assert_eq!(ag.sender, "Antigravity");
+        assert_eq!(ag.body, "Agent finished: DOTS OS HERO");
         assert_eq!(ag.icon_svg, "antigravity.svg");
-        assert_eq!(ag.sender, "Approval needed");
+
+        let nv_xml = r#"<toast launch="nvidiaapp://route/#nvapp/rewards"><visual><binding template="ToastGeneric"><text>New Reward Available</text><text>War Thunder GeForce Reward</text></binding></visual></toast>"#;
+        let nv = parse_toast_xml(nv_xml).expect("NVIDIA XML should parse");
+        assert_eq!(nv.app_name, "NVIDIA");
+        assert_eq!(nv.icon_svg, "nvidia.svg");
+
+        let wa_xml = r#"<toast launch="https://web.whatsapp.com"><visual><binding template="ToastGeneric"><text>Budi</text><text>Gas mabar sekarang &amp; push rank!</text></binding></visual></toast>"#;
+        let wa = parse_toast_xml(wa_xml).expect("WA Web XML should parse");
+        assert_eq!(wa.app_name, "WhatsApp");
+        assert_eq!(wa.sender, "Budi");
+        assert_eq!(wa.body, "Gas mabar sekarang & push rank!");
+        assert_eq!(wa.icon_svg, "whatsapp.svg");
+
+        let generic_xml = r#"<toast><visual><binding template="ToastGeneric"><text>Battery Low</text><text>Plug in your PC soon</text></binding></visual></toast>"#;
+        let gen = parse_toast_xml(generic_xml).expect("Generic XML should parse");
+        assert_eq!(gen.icon_svg, "bell.svg");
+        assert_ne!(gen.icon_svg, "whatsapp.svg");
+
+        // Multi-toast extraction from binary WAL buffer with garbage bytes around XML
+        let mut wal_buf = vec![0u8, 0xFF, 0x42, 0x10];
+        wal_buf.extend_from_slice(ag_xml.as_bytes());
+        wal_buf.extend_from_slice(&[0u8, 0x99, 0x00]);
+        wal_buf.extend_from_slice(wa_xml.as_bytes());
+        let extracted = extract_toasts_from_wal_bytes(&wal_buf);
+        assert_eq!(extracted.len(), 2);
+        assert_eq!(extracted[0].icon_svg, "antigravity.svg");
+        assert_eq!(extracted[1].icon_svg, "whatsapp.svg");
     }
 }

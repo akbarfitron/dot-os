@@ -960,7 +960,9 @@ fn main() {
     let mut calc_app = NothingCalculator::new(screen_w, screen_h);
     let mut notes_app = NothingNotes::new(screen_w, screen_h);
     notes_app.set_font_mode(cfg.font_mode);
+    notes_app.lang = cfg.language;
     let mut notifications = NotificationEngine::new(cfg.game_mode_whitelist.clone());
+    notifications.lang = cfg.language;
     let mut spotlight = SpotlightOverlay::new(&cfg);
     let mut lockscreen = LockscreenOverlay::new(cfg.lockscreen_clock);
 
@@ -1322,6 +1324,9 @@ fn main() {
                             cfg.language = lang;
                             notch.lang = lang;
                             widgets.lang = lang;
+                            dock.lang = lang;
+                            notifications.lang = lang;
+                            notes_app.lang = lang;
                             let _ = save_config_atomic(&cfg_path, &cfg);
                             notifications.push_toast(
                                 Toast::system(
@@ -2167,6 +2172,8 @@ fn main() {
                 HotkeyEvent::KeySelectAll => {
                     if spotlight.open {
                         spotlight.select_all();
+                    } else if notes_app.open {
+                        notes_app.select_all();
                     }
                 }
                 HotkeyEvent::KeyCopy => {

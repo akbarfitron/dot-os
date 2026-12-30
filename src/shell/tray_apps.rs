@@ -459,7 +459,7 @@ impl BackgroundTrayPopover {
             dc.FillRoundedRectangle(&cnt_rr, &card);
             if let Ok(mfmt) = fonts.format(FONT_MONO, 10.0, true, true) {
                 let _ = mfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                let ct: Vec<u16> = format!("{} AKTIF", self.apps.len()).encode_utf16().collect();
+                let ct: Vec<u16> = format!("{} ACTIVE", self.apps.len()).encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(
                     dc,
                     &ct,
@@ -494,7 +494,7 @@ impl BackgroundTrayPopover {
                     alpha,
                 );
                 if let Ok(efmt) = fonts.format(FONT_SANS, 12.5, true, true) {
-                    let msg: Vec<u16> = "Tidak ada aplikasi background aktif".encode_utf16().collect();
+                    let msg: Vec<u16> = "No active background apps".encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &msg,
@@ -733,7 +733,7 @@ impl BackgroundTrayPopover {
                 if let Ok(bfmt) = fonts.format(FONT_MONO, 10.0, true, true) {
                     let _ = bfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     let t1: Vec<u16> = "BUKA JENDELA".encode_utf16().collect();
-                    let t2: Vec<u16> = "TUTUP BACKGROUND".encode_utf16().collect();
+                    let t2: Vec<u16> = "CLOSE BACKGROUND".encode_utf16().collect();
                     ID2D1RenderTarget::DrawText(
                         dc,
                         &t1,
@@ -760,11 +760,11 @@ impl BackgroundTrayPopover {
                     let start = self.scroll_row * GRID_COLS + 1;
                     let end = (start + GRID_VISIBLE_SLOTS - 1).min(self.apps.len());
                     format!(
-                        "SCROLL RODA MOUSE ({start}-{end} / {})  ·  ESC: TUTUP",
+                        "MOUSE WHEEL ({start}-{end} / {})  ·  ESC: CLOSE",
                         self.apps.len()
                     )
                 } else {
-                    "KLIK IKON: PILIH  ·  BUKA / TUTUP APP BACKGROUND  ·  ESC: TUTUP".to_string()
+                    "CLICK ICON: SELECT  ·  OPEN / CLOSE BACKGROUND APP  ·  ESC: CLOSE".to_string()
                 };
                 let ft: Vec<u16> = footer.encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(

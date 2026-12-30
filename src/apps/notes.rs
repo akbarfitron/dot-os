@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
 
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -14,11 +15,14 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use crate::apps::copy_to_windows_clipboard;
-use crate::config::{default_config_path, FontMode, COLOR_NOTHING_RED, COLOR_WHATSAPP_GREEN};
+use crate::config::{
+    default_config_path, tr, FontMode, Language, COLOR_NOTHING_RED, COLOR_WHATSAPP_GREEN,
+};
 use crate::gpu::{hex_color, FontPalette, FONT_MONO, FONT_SANS, FONT_SERIF};
 use crate::motion::Spring1D;
 
-const TAB_LABELS: [&str; 3] = ["Catatan 1", "Catatan 2", "Catatan 3"];
+const TAB_LABELS_ID: [&str; 3] = ["Catatan 1", "Catatan 2", "Catatan 3"];
+const TAB_LABELS_EN: [&str; 3] = ["Note 1", "Note 2", "Note 3"];
 const MAX_NOTE_BYTES: usize = 32_000;
 const MAX_UNDO_HISTORY: usize = 64;
 const AUTOSAVE_DEBOUNCE_SECS: f32 = 1.0;
@@ -36,7 +40,7 @@ enum NotesHover {
     Save,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct NothingNotes {
     pub open: bool,
     pub content: String,
@@ -44,7 +48,9 @@ pub struct NothingNotes {
     pub anim: Spring1D,
     pub active_tab: usize,
     pub cursor_idx: usize,
+    pub selection_anchor: Option<usize>,
     pub scroll_line: usize,
+    pub lang: Language,
     tabs_content: [String; 3],
     tabs_paths: [PathBuf; 3],
     undo_stacks: [Vec<(String, usize)>; 3],
@@ -54,6 +60,8 @@ pub struct NothingNotes {
     font_mode: FontMode,
     hover: NotesHover,
     dragging_window: bool,
+    selecting_text: bool,
+    save_as_rx: Option<Receiver<Option<String>>>,
     window_pos: Option<(f32, f32)>,
     drag_offset: (f32, f32),
     screen_w: u32,
@@ -86,11 +94,13 @@ impl NothingNotes {
         Self {
             open: false,
             content: tab0.clone(),
-            status: "TERSIMPAN OTOMATIS".to_string(),
+            status: "AUTO-SAVED".to_string(),
             anim: Spring1D::new(0.0),
             active_tab: 0,
             cursor_idx,
+            selection_anchor: None,
             scroll_line: 0,
+            lang: Language::default(),
             tabs_content: [tab0, tab1, tab2],
             tabs_paths,
             undo_stacks: [Vec::new(), Vec::new(), Vec::new()],
@@ -100,6 +110,8 @@ impl NothingNotes {
             font_mode: FontMode::default(),
             hover: NotesHover::None,
             dragging_window: false,
+            selecting_text: false,
+            save_as_rx: None,
             window_pos: None,
             drag_offset: (0.0, 0.0),
             screen_w,
@@ -119,16 +131,18 @@ impl NothingNotes {
         self.save();
         self.open = false;
         self.dragging_window = false;
+        self.selecting_text = false;
         self.hover = NotesHover::None;
         self.anim.set_target(0.0);
     }
 
     pub fn on_mouse_up(&mut self) {
         self.dragging_window = false;
+        self.selecting_text = false;
     }
 
     pub fn is_dragging(&self) -> bool {
-        self.dragging_window
+        self.dragging_window || self.selecting_text
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -136,6 +150,18 @@ impl NothingNotes {
         let dt_clamped = dt.clamp(0.0, 0.05);
         if self.copied_timer > 0.0 {
             self.copied_timer = (self.copied_timer - dt_clamped).max(0.0);
+        }
+        if let Some(ref rx) = self.save_as_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.save_as_rx = None;
+                if let Some(fname) = res {
+                    self.status = format!(
+                        "{}: {}",
+                        tr(self.lang, "TERSIMPAN", "SAVED"),
+                        fname
+                    );
+                }
+            }
         }
         if self.dirty_save {
             self.autosave_timer -= dt_clamped;
@@ -190,6 +216,39 @@ impl NothingNotes {
         self.status = "BELUM DISIMPAN".to_string();
     }
 
+    pub fn selection_range(&self) -> Option<(usize, usize)> {
+        let a = clamp_boundary(&self.content, self.selection_anchor?);
+        let b = clamp_boundary(&self.content, self.cursor_idx);
+        if a == b {
+            None
+        } else if a < b {
+            Some((a, b))
+        } else {
+            Some((b, a))
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selection_anchor = Some(0);
+        self.cursor_idx = self.content.len();
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection_anchor = None;
+    }
+
+    fn delete_selection_if_any(&mut self) -> bool {
+        let Some((s, e)) = self.selection_range() else {
+            self.selection_anchor = None;
+            return false;
+        };
+        self.push_undo_snapshot();
+        self.content.drain(s..e);
+        self.cursor_idx = s;
+        self.selection_anchor = None;
+        true
+    }
+
     pub fn switch_tab(&mut self, idx: usize) {
         if idx >= 3 || idx == self.active_tab {
             return;
@@ -202,9 +261,10 @@ impl NothingNotes {
         self.active_tab = idx;
         self.content = self.tabs_content[idx].clone();
         self.cursor_idx = self.content.len();
+        self.selection_anchor = None;
         self.scroll_line = 0;
         self.ensure_caret_visible();
-        self.status = "TERSIMPAN OTOMATIS".to_string();
+        self.status = tr(self.lang, "TERSIMPAN OTOMATIS", "AUTO-SAVED").to_string();
     }
 
     pub fn type_char(&mut self, ch: char) {
@@ -212,8 +272,9 @@ impl NothingNotes {
             return;
         }
         self.clamp_cursor();
+        let had_sel = self.delete_selection_if_any();
         if self.content.len() + ch.len_utf8() <= MAX_NOTE_BYTES {
-            if ch.is_whitespace() || self.undo_stacks[self.active_tab].is_empty() {
+            if !had_sel && (ch.is_whitespace() || self.undo_stacks[self.active_tab].is_empty()) {
                 self.push_undo_snapshot();
             }
             self.content.insert(self.cursor_idx, ch);
@@ -225,8 +286,11 @@ impl NothingNotes {
 
     pub fn newline(&mut self) {
         self.clamp_cursor();
+        let had_sel = self.delete_selection_if_any();
         if self.content.len() < MAX_NOTE_BYTES {
-            self.push_undo_snapshot();
+            if !had_sel {
+                self.push_undo_snapshot();
+            }
             self.content.insert(self.cursor_idx, '\n');
             self.cursor_idx += 1;
             self.mark_dirty();
@@ -236,6 +300,11 @@ impl NothingNotes {
 
     pub fn backspace(&mut self) {
         self.clamp_cursor();
+        if self.delete_selection_if_any() {
+            self.mark_dirty();
+            self.ensure_caret_visible();
+            return;
+        }
         if self.cursor_idx == 0 {
             return;
         }
@@ -249,6 +318,11 @@ impl NothingNotes {
 
     pub fn delete_forward(&mut self) {
         self.clamp_cursor();
+        if self.delete_selection_if_any() {
+            self.mark_dirty();
+            self.ensure_caret_visible();
+            return;
+        }
         if self.cursor_idx >= self.content.len() {
             return;
         }
@@ -261,6 +335,13 @@ impl NothingNotes {
 
     pub fn move_left(&mut self) {
         self.clamp_cursor();
+        if let Some((s, _)) = self.selection_range() {
+            self.cursor_idx = s;
+            self.clear_selection();
+            self.ensure_caret_visible();
+            return;
+        }
+        self.clear_selection();
         if self.cursor_idx > 0 {
             self.cursor_idx = prev_char_boundary(&self.content, self.cursor_idx);
             self.ensure_caret_visible();
@@ -269,6 +350,13 @@ impl NothingNotes {
 
     pub fn move_right(&mut self) {
         self.clamp_cursor();
+        if let Some((_, e)) = self.selection_range() {
+            self.cursor_idx = e;
+            self.clear_selection();
+            self.ensure_caret_visible();
+            return;
+        }
+        self.clear_selection();
         if self.cursor_idx < self.content.len() {
             self.cursor_idx = next_char_boundary(&self.content, self.cursor_idx);
             self.ensure_caret_visible();
@@ -277,6 +365,7 @@ impl NothingNotes {
 
     pub fn move_home(&mut self) {
         self.clamp_cursor();
+        self.clear_selection();
         let line_start = self.content[..self.cursor_idx]
             .rfind('\n')
             .map(|i| i + 1)
@@ -287,6 +376,7 @@ impl NothingNotes {
 
     pub fn move_end(&mut self) {
         self.clamp_cursor();
+        self.clear_selection();
         let line_end = self.content[self.cursor_idx..]
             .find('\n')
             .map(|rel| self.cursor_idx + rel)
@@ -297,7 +387,11 @@ impl NothingNotes {
 
     pub fn copy_all(&mut self) -> String {
         self.copied_timer = 1.4;
-        self.content.clone()
+        if let Some((s, e)) = self.selection_range() {
+            self.content[s..e].to_string()
+        } else {
+            self.content.clone()
+        }
     }
 
     pub fn paste_text(&mut self, text: &str) {
@@ -311,7 +405,10 @@ impl NothingNotes {
             return;
         }
         self.clamp_cursor();
-        self.push_undo_snapshot();
+        let had_sel = self.delete_selection_if_any();
+        if !had_sel {
+            self.push_undo_snapshot();
+        }
         let remaining = MAX_NOTE_BYTES.saturating_sub(self.content.len());
         if remaining == 0 {
             return;
@@ -334,9 +431,10 @@ impl NothingNotes {
         if let Some((prev_text, prev_cursor)) = self.undo_stacks[self.active_tab].pop() {
             self.content = prev_text;
             self.cursor_idx = prev_cursor;
+            self.selection_anchor = None;
             self.clamp_cursor();
             self.mark_dirty();
-            self.status = "DIBATALKAN (UNDO)".to_string();
+            self.status = tr(self.lang, "DIBATALKAN (UNDO)", "UNDONE").to_string();
             self.ensure_caret_visible();
         }
     }
@@ -347,13 +445,34 @@ impl NothingNotes {
         }
         self.content.clear();
         self.cursor_idx = 0;
+        self.selection_anchor = None;
         self.scroll_line = 0;
         self.save();
-        self.status = "DIBERSIHKAN · CTRL+Z BATAL".to_string();
+        self.status = tr(self.lang, "DIBERSIHKAN · CTRL+Z BATAL", "CLEARED · CTRL+Z TO UNDO").to_string();
+    }
+
+    /// Saves locally AND opens the native Windows `Save As` dialog (non-blocking) so the user
+    /// can export their note as `.txt`/`.md` anywhere on their PC.
+    pub fn save_as_dialog(&mut self) {
+        self.save();
+        if cfg!(test) {
+            return;
+        }
+        let text = self.content.clone();
+        let default_name = format!("note-{}.txt", self.active_tab + 1);
+        let (tx, rx) = mpsc::channel();
+        self.save_as_rx = Some(rx);
+        self.status = tr(self.lang, "PILIH LOKASI SIMPAN...", "CHOOSE SAVE LOCATION...").to_string();
+        let _ = std::thread::Builder::new()
+            .name("nothing-notes-save-as".to_string())
+            .spawn(move || {
+                let saved = show_windows_save_as_dialog(&default_name, &text);
+                let _ = tx.send(saved);
+            });
     }
 
     pub fn save_shortcut(&mut self) {
-        self.save();
+        self.save_as_dialog();
     }
 
     pub fn save(&mut self) {
@@ -362,7 +481,7 @@ impl NothingNotes {
         if atomic_write_text(path, &self.content).is_ok() {
             self.dirty_save = false;
             self.autosave_timer = 0.0;
-            self.status = "TERSIMPAN OTOMATIS".to_string();
+            self.status = tr(self.lang, "TERSIMPAN OTOMATIS", "AUTO-SAVED").to_string();
         }
     }
 
@@ -483,6 +602,11 @@ impl NothingNotes {
             }
             return false;
         }
+        if self.selecting_text && self.open {
+            let prev = self.cursor_idx;
+            self.place_cursor_from_point(x, y);
+            return self.cursor_idx != prev;
+        }
         let next = self.hit_target(x, y);
         if next != self.hover {
             self.hover = next;
@@ -509,14 +633,16 @@ impl NothingNotes {
                 copy_to_windows_clipboard(&text);
             }
             NotesHover::Clear => self.clear(),
-            NotesHover::Save => self.save(),
+            NotesHover::Save => self.save_as_dialog(),
             NotesHover::None => {
                 if y <= py + 52.0 {
                     self.dragging_window = true;
                     self.drag_offset = (x - px, y - py);
                 } else if in_rect(x, y, px + 24.0, py + 126.0, px + pw - 24.0, py + ph - 58.0) {
-                    // Click-to-position caret inside editor text area
+                    // Click-and-drag text selection inside editor area
                     self.place_cursor_from_point(x, y);
+                    self.selection_anchor = Some(self.cursor_idx);
+                    self.selecting_text = true;
                 }
             }
         }
@@ -577,6 +703,7 @@ impl NothingNotes {
             let Ok(muted) = dc.CreateSolidColorBrush(&hex_color(0x9CA3AF, alpha), None) else { return };
             let Ok(dim) = dc.CreateSolidColorBrush(&hex_color(0x52525B, alpha), None) else { return };
             let Ok(red) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, alpha), None) else { return };
+            let Ok(sel_bg) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, 0.36 * alpha), None) else { return };
             let Ok(green) = dc.CreateSolidColorBrush(&hex_color(COLOR_WHATSAPP_GREEN, alpha), None) else { return };
             let Ok(amber) = dc.CreateSolidColorBrush(&hex_color(0xF59E0B, alpha), None) else { return };
 
@@ -663,7 +790,9 @@ impl NothingNotes {
             let title_bold = matches!(self.font_mode, FontMode::GeometricSans);
             if let Ok(sfmt) = fonts.format(title_family, 26.0, title_bold, false) {
                 let _ = sfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                let title: Vec<u16> = "Catatan Cepat".encode_utf16().collect();
+                let title: Vec<u16> = tr(self.lang, "Catatan Cepat", "Quick Notes")
+                    .encode_utf16()
+                    .collect();
                 ID2D1RenderTarget::DrawText(
                     dc,
                     &title,
@@ -677,7 +806,11 @@ impl NothingNotes {
 
             // 3 Quick Note Tabs + Undo / Copy pills
             if let Ok(tfmt) = fonts.format(FONT_MONO, 9.5, true, true) {
-                for (i, label) in TAB_LABELS.iter().enumerate() {
+                let tab_labels = match self.lang {
+                    Language::Id => &TAB_LABELS_ID,
+                    Language::En => &TAB_LABELS_EN,
+                };
+                for (i, label) in tab_labels.iter().enumerate() {
                     let tl = px + 24.0 + i as f32 * 88.0;
                     let tr = tl + 82.0;
                     let tab_rr = D2D1_ROUNDED_RECT {
@@ -766,7 +899,13 @@ impl NothingNotes {
                 if !copied {
                     dc.DrawRoundedRectangle(&copy_rr, if copy_hov { &border_hi } else { &border }, 0.9, None);
                 }
-                let cu: Vec<u16> = (if copied { "DISALIN" } else { "SALIN" }).encode_utf16().collect();
+                let cu: Vec<u16> = (if copied {
+                    tr(self.lang, "DISALIN", "COPIED")
+                } else {
+                    tr(self.lang, "SALIN", "COPY")
+                })
+                .encode_utf16()
+                .collect();
                 ID2D1RenderTarget::DrawText(
                     dc,
                     &cu,
@@ -798,15 +937,46 @@ impl NothingNotes {
             dc.FillRoundedRectangle(&ed, &card);
             dc.DrawRoundedRectangle(&ed, &border, 1.0, None);
 
-            // Visible wrapped lines + exact caret marker (▏) in deterministic Geist Mono 13.0pt
+            // Visible wrapped lines + selection highlight + exact caret marker (▏)
+            let (wrapped_meta, _, _) =
+                wrap_visual_lines(&self.content, safe_cursor, self.max_wrap_cols());
+            let sel_range = self.selection_range();
             if let Ok(bfmt) = fonts.format(FONT_MONO, 13.0, false, false) {
                 let _ = bfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 let _ = bfmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 let text_top = py + 138.0;
+                const MONO_ADVANCE_PX: f32 = 7.8;
                 for (slot, line_text) in visual_lines.iter().skip(scroll_off).take(vis_lines).enumerate() {
                     let abs_line = scroll_off + slot;
                     let ry = text_top + slot as f32 * LINE_HEIGHT;
-                    let rendered = if abs_line == caret_line {
+                    if let (Some((sel_s, sel_e)), Some(meta)) = (sel_range, wrapped_meta.get(abs_line)) {
+                        let line_start = meta.byte_start;
+                        let line_end = meta.byte_start + meta.text.len();
+                        let ov_s = sel_s.max(line_start);
+                        let ov_e = sel_e.min(line_end);
+                        if ov_s < ov_e || (sel_s <= line_end && sel_e > line_end && meta.text.is_empty()) {
+                            let c_start = meta.text[..(ov_s.saturating_sub(line_start)).min(meta.text.len())].chars().count();
+                            let c_end = meta.text[..(ov_e.saturating_sub(line_start)).min(meta.text.len())].chars().count().max(c_start + 1);
+                            let sx0 = px + 40.0 + c_start as f32 * MONO_ADVANCE_PX;
+                            let sx1 = (px + 40.0 + c_end as f32 * MONO_ADVANCE_PX).min(px + pw - 42.0);
+                            if sx1 > sx0 {
+                                dc.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: D2D_RECT_F {
+                                            left: sx0,
+                                            top: ry + 2.0,
+                                            right: sx1,
+                                            bottom: ry + LINE_HEIGHT - 2.0,
+                                        },
+                                        radiusX: 4.0,
+                                        radiusY: 4.0,
+                                    },
+                                    &sel_bg,
+                                );
+                            }
+                        }
+                    }
+                    let rendered = if abs_line == caret_line && sel_range.is_none() {
                         insert_caret_marker(line_text, caret_col)
                     } else {
                         line_text.clone()
@@ -871,8 +1041,14 @@ impl NothingNotes {
                 let _ = mfmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 let _ = mfmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                 let st: Vec<u16> = format!(
-                    "● {}  ·  {} BARIS  ·  {} KATA  ·  {} KAR",
-                    self.status, logical_lines, words, chars
+                    "● {}  ·  {} {}  ·  {} {}  ·  {} {}",
+                    self.status,
+                    logical_lines,
+                    tr(self.lang, "BARIS", "LINES"),
+                    words,
+                    tr(self.lang, "KATA", "WORDS"),
+                    chars,
+                    tr(self.lang, "KAR", "CHARS")
                 )
                 .encode_utf16()
                 .collect();
@@ -910,8 +1086,8 @@ impl NothingNotes {
             dc.FillRoundedRectangle(&sav_btn, if sav_hov { &white_hov } else { &white });
 
             if let Ok(bfmt) = fonts.format(FONT_MONO, 10.0, true, true) {
-                let c: Vec<u16> = "BERSIHKAN".encode_utf16().collect();
-                let s: Vec<u16> = "SIMPAN".encode_utf16().collect();
+                let c: Vec<u16> = tr(self.lang, "BERSIHKAN", "CLEAR").encode_utf16().collect();
+                let s: Vec<u16> = tr(self.lang, "SIMPAN AS", "SAVE AS").encode_utf16().collect();
                 ID2D1RenderTarget::DrawText(dc, &c, &bfmt, &clr_btn.rect, if clr_hov { &white } else { &muted }, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 ID2D1RenderTarget::DrawText(dc, &s, &bfmt, &sav_btn.rect, &black, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
             }
@@ -1092,6 +1268,100 @@ pub fn atomic_write_text(path: &Path, content: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+#[repr(C)]
+struct OpenFileNameW {
+    l_struct_size: u32,
+    hwnd_owner: usize,
+    h_instance: usize,
+    lpstr_filter: *const u16,
+    lpstr_custom_filter: *mut u16,
+    n_max_cust_filter: u32,
+    n_filter_index: u32,
+    lpstr_file: *mut u16,
+    n_max_file: u32,
+    lpstr_file_title: *mut u16,
+    n_max_file_title: u32,
+    lpstr_initial_dir: *const u16,
+    lpstr_title: *const u16,
+    flags: u32,
+    n_file_offset: u16,
+    n_file_extension: u16,
+    lpstr_def_ext: *const u16,
+    l_cust_data: isize,
+    lpfn_hook: usize,
+    lp_template_name: *const u16,
+    pv_reserved: *mut std::ffi::c_void,
+    dw_reserved: u32,
+    flags_ex: u32,
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    fn GetSaveFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+}
+
+/// Opens the native Windows Save As file dialog (`.txt` / `.md` / `*.*`) and writes `content`.
+fn show_windows_save_as_dialog(default_name: &str, content: &str) -> Option<String> {
+    const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+
+    let filter: Vec<u16> = "Text Files (*.txt)\0*.txt\0Markdown (*.md)\0*.md\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Save Note As — DOTS.OS\0".encode_utf16().collect();
+    let def_ext: Vec<u16> = "txt\0".encode_utf16().collect();
+
+    let mut file_buf = [0u16; 1024];
+    for (i, u) in default_name.encode_utf16().take(200).enumerate() {
+        file_buf[i] = u;
+    }
+
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: 0,
+        h_instance: 0,
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: def_ext.as_ptr(),
+        l_cust_data: 0,
+        lpfn_hook: 0,
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) != 0 };
+    if !ok {
+        return None;
+    }
+    let nul = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let path_str = String::from_utf16_lossy(&file_buf[..nul]);
+    let path = PathBuf::from(&path_str);
+    if atomic_write_text(&path, content).is_ok() {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("saved.txt")
+            .to_string();
+        Some(name)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1224,6 +1494,36 @@ mod tests {
         assert!((y1 - (y0 + 70.0)).abs() < 1.0);
         n.on_mouse_up();
         assert!(!n.is_dragging());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notes_select_all_drag_select_copy_and_replace_cleanly() {
+        let dir = temp_notes_dir("selection");
+        let mut n = NothingNotes::new_in_dir(1920, 1080, &dir);
+        n.open = true;
+        n.content.clear();
+        n.paste_text("Hello DOTS OS");
+
+        // Ctrl+A selects everything; Copy returns full text; typing replaces selection
+        n.select_all();
+        assert_eq!(n.selection_range(), Some((0, "Hello DOTS OS".len())));
+        assert_eq!(n.copy_all(), "Hello DOTS OS");
+        n.type_char('X');
+        assert_eq!(n.content, "X");
+        assert_eq!(n.selection_range(), None);
+
+        // Drag-select partial word and copy only selected range
+        n.paste_text("YZ 12345");
+        let (px, py, _, _) = n.panel_rect();
+        assert!(n.hit_test_click(px + 40.0 + 4.0 * 7.8, py + 148.0));
+        assert!(n.is_dragging());
+        assert!(n.on_mouse_move(px + 40.0 + 9.0 * 7.8, py + 148.0));
+        n.on_mouse_up();
+        assert_eq!(n.copy_all(), "12345");
+        n.backspace();
+        assert_eq!(n.content, "XYZ ");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -11,7 +11,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
 };
 
-use crate::config::{COLOR_NOTHING_RED, COLOR_WHATSAPP_GREEN};
+use crate::config::{tr, Language, COLOR_NOTHING_RED, COLOR_WHATSAPP_GREEN};
 use crate::gpu::{hex_color, rgba_f, FontPalette, SvgIconCache, FONT_MONO, FONT_SANS};
 use crate::motion::Spring1D;
 
@@ -97,6 +97,7 @@ pub struct NotificationEngine {
     pub hovered_drawer_clear: bool,
     pub hovered_drawer_close: bool,
     pub hovered_toast_dismiss: Option<usize>,
+    pub lang: Language,
 }
 
 impl NotificationEngine {
@@ -116,6 +117,7 @@ impl NotificationEngine {
             hovered_drawer_clear: false,
             hovered_drawer_close: false,
             hovered_toast_dismiss: None,
+            lang: Language::default(),
         }
     }
 
@@ -564,7 +566,10 @@ impl NotificationEngine {
                     dc.DrawRoundedRectangle(&input_rr, &rim_brush, 1.0, None);
 
                     let (reply_text, reply_brush) = if self.reply_buffer.is_empty() {
-                        ("Ketik balasan cepat...", &muted_brush)
+                        (
+                            tr(self.lang, "Ketik balasan cepat...", "Type quick reply..."),
+                            &muted_brush,
+                        )
                     } else {
                         (self.reply_buffer.as_str(), &white_brush)
                     };
@@ -713,7 +718,7 @@ impl NotificationEngine {
             );
             draw_text(
                 dc,
-                "HAPUS",
+                tr(self.lang, "HAPUS", "CLEAR"),
                 &btn_fmt,
                 if self.hovered_drawer_clear { &white_brush } else { &muted_brush },
                 clear_rr.rect.left,
@@ -752,7 +757,11 @@ impl NotificationEngine {
             if self.active_toasts.is_empty() {
                 draw_text(
                     dc,
-                    "Semua tenang — tidak ada notifikasi aktif",
+                    tr(
+                        self.lang,
+                        "Semua tenang — tidak ada notifikasi aktif",
+                        "All clear — no active notifications",
+                    ),
                     &msg_fmt,
                     &muted_brush,
                     x + 16.0,

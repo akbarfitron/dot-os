@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 
 use crate::config::{
-    AppConfig, IconVariant, PinnedApp, COLOR_DOCK_GLASS_RGBA, COLOR_NOTHING_RED,
+    tr, AppConfig, IconVariant, Language, PinnedApp, COLOR_DOCK_GLASS_RGBA, COLOR_NOTHING_RED,
 };
 use crate::gpu::{hex_color, rgba_f, FontPalette, SvgIconCache, FONT_SANS};
 use crate::motion::{dock_magnification_scale, Spring1D};
@@ -64,6 +64,7 @@ pub struct DarkGlassDock {
     pub hovered_ctx_row: Option<usize>,
     pub dock_opacity: f32,
     pub icon_variant: IconVariant,
+    pub lang: Language,
 }
 
 impl DarkGlassDock {
@@ -115,6 +116,7 @@ impl DarkGlassDock {
             hovered_ctx_row: None,
             dock_opacity: cfg.dock_opacity.clamp(0.15, 1.0),
             icon_variant: cfg.icon_variant,
+            lang: cfg.language,
         }
     }
 
@@ -842,7 +844,12 @@ impl DarkGlassDock {
                     let cards = self.preview_card_rects();
                     if let Ok(hdr_fmt) = fonts.format(FONT_SANS, 11.0, true, false) {
                         let hdr_txt = if cards.len() > 1 {
-                            format!("{}  ({} Jendela)", item.app.label, item.open_windows.len())
+                            format!(
+                                "{}  ({} {})",
+                                item.app.label,
+                                item.open_windows.len(),
+                                tr(self.lang, "Jendela", "Windows")
+                            )
                         } else {
                             item.app.label.clone()
                         };
@@ -890,7 +897,7 @@ impl DarkGlassDock {
                             None,
                         );
                         if let Ok(bfmt) = fonts.format(FONT_SANS, 10.0, true, true) {
-                            let bt: Vec<u16> = "+ BARU".encode_utf16().collect();
+                            let bt: Vec<u16> = tr(self.lang, "+ BARU", "+ NEW").encode_utf16().collect();
                             let Ok(blk) = dc.CreateSolidColorBrush(&hex_color(0x000000, vis), None) else { return };
                             ID2D1RenderTarget::DrawText(
                                 dc,
@@ -1024,13 +1031,19 @@ impl DarkGlassDock {
 
                     let Ok(blk) = dc.CreateSolidColorBrush(&hex_color(0x000000, vis), None) else { return };
                     let mfmt = fonts.format(FONT_SANS, 11.5, true, false).ok();
-                    let mut rows: Vec<(String, bool)> = vec![("+  Jendela Baru".to_string(), false)];
+                    let mut rows: Vec<(String, bool)> = vec![(
+                        tr(self.lang, "+  Jendela Baru", "+  New Window").to_string(),
+                        false,
+                    )];
                     if item.running {
                         let cnt = item.open_windows.len();
                         let close_lbl = if cnt > 1 {
-                            format!("×  Tutup Semua ({cnt})")
+                            format!(
+                                "{} ({cnt})",
+                                tr(self.lang, "×  Tutup Semua", "×  Close All")
+                            )
                         } else {
-                            "×  Tutup Aplikasi".to_string()
+                            tr(self.lang, "×  Tutup Aplikasi", "×  Close App").to_string()
                         };
                         rows.push((close_lbl, true));
                     }
