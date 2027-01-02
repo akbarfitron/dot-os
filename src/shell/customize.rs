@@ -27,7 +27,7 @@ use crate::config::{
 };
 use crate::gpu::{hex_color, FontPalette, FONT_MONO, FONT_NDOT, FONT_SANS};
 use crate::motion::Spring1D;
-use crate::optimizer::TweakId;
+use crate::optimizer::{DebloatSelection, TweakId, DEBLOAT_APPS, DEBLOAT_SERVICES};
 
 #[repr(C)]
 struct MemoryStatusEx {
@@ -95,6 +95,8 @@ pub enum CustomizeAction {
     ApplyAtlasTweaks,
     RestoreWindowsDefaults,
     ApplySingleTweak(TweakId),
+    RunDebloat(DebloatSelection),
+    RestoreDebloatDefaults,
     OpenWidgetPicker,
     ToggleDesktopWidgets,
     CheckOrInstallUpdate,
@@ -105,7 +107,7 @@ const SIDEBAR_ITEMS: [&str; 5] = [
     "Gaya & Ikon",
     "Dock & Glass",
     "Font & Layar Kunci",
-    "Optimizer Atlas",
+    "Debloat Windows",
 ];
 
 const SIDEBAR_ITEMS_EN: [&str; 5] = [
@@ -113,8 +115,14 @@ const SIDEBAR_ITEMS_EN: [&str; 5] = [
     "Style & Icons",
     "Dock & Glass",
     "Font & Lockscreen",
-    "Atlas Optimizer",
+    "Windows Debloat",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebloatMode {
+    Full,
+    Customize,
+}
 
 const RAM_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -137,6 +145,9 @@ pub struct CustomizeStudio {
     drag_offset: (f32, f32),
     pub hovered_zone: Option<u8>,
     pub widgets_enabled: bool,
+    pub debloat_mode: DebloatMode,
+    pub debloat_selection: DebloatSelection,
+    pub debloat_busy: bool,
     pub update_available: Option<String>,
     pub update_busy: bool,
     pub specs: PcSpecs,
@@ -171,6 +182,9 @@ impl CustomizeStudio {
             drag_offset: (0.0, 0.0),
             hovered_zone: None,
             widgets_enabled: true,
+            debloat_mode: DebloatMode::Full,
+            debloat_selection: DebloatSelection::recommended(),
+            debloat_busy: false,
             update_available: None,
             update_busy: false,
             specs: query_pc_specs(screen_w, screen_h),
@@ -386,10 +400,15 @@ impl CustomizeStudio {
             }
             return (dirty, CustomizeAction::None);
         }
-        if self.dragging_opacity && self.open && self.active_section != 0 {
+        if self.dragging_opacity && self.open && self.active_section != 0 && self.active_section != 4
+        {
             act = self.apply_opacity_x(x);
             dirty = true;
-        } else if self.dragging_scale && self.open && self.active_section != 0 {
+        } else if self.dragging_scale
+            && self.open
+            && self.active_section != 0
+            && self.active_section != 4
+        {
             act = self.apply_ui_scale_x(x);
             dirty = true;
         }
@@ -476,6 +495,99 @@ impl CustomizeStudio {
                 && y <= py + 504.0
             {
                 return CustomizeAction::CheckOrInstallUpdate;
+            }
+            return CustomizeAction::None;
+        }
+
+        // Windows Debloat tab (Full Debloat vs Customize)
+        if self.active_section == 4 {
+            let cx = px + 210.0;
+            let cw = pw - 234.0;
+            // Mode Switcher Pill (y: py+74..py+108): FULL DEBLOAT | CUSTOMIZE
+            if x >= cx && x <= cx + cw && y >= py + 74.0 && y <= py + 108.0 {
+                if x < cx + cw * 0.5 {
+                    self.debloat_mode = DebloatMode::Full;
+                    self.status_line = tr(
+                        self.lang,
+                        "Mode Full Debloat: bersihkan semua 8 grup app + 8 services secara aman.",
+                        "Full Debloat mode: cleanly debloat all 8 app groups + 8 services safely.",
+                    )
+                    .to_string();
+                } else {
+                    self.debloat_mode = DebloatMode::Customize;
+                    self.status_line = tr(
+                        self.lang,
+                        "Mode Customize: centang app & services Windows yang ingin dinonaktifkan.",
+                        "Customize mode: toggle individual Windows apps & services below.",
+                    )
+                    .to_string();
+                }
+                return CustomizeAction::None;
+            }
+
+            // Customize checklist clicks (2 columns x 8 rows, y: py+142..py+142+8*32)
+            if self.debloat_mode == DebloatMode::Customize
+                && x >= cx
+                && x <= cx + cw
+                && y >= py + 142.0
+                && y < py + 142.0 + 8.0 * 32.0
+            {
+                let row = ((y - (py + 142.0)) / 32.0) as usize;
+                if row < 8 {
+                    let col_gap = 12.0;
+                    let col_w = (cw - col_gap) * 0.5;
+                    if x <= cx + col_w {
+                        self.debloat_selection.apps[row] = !self.debloat_selection.apps[row];
+                    } else if x >= cx + col_w + col_gap {
+                        self.debloat_selection.services[row] =
+                            !self.debloat_selection.services[row];
+                    }
+                    let cnt = self.debloat_selection.selected_count();
+                    self.status_line = format!(
+                        "{} {cnt}/16",
+                        tr(self.lang, "Item debloat terpilih:", "Selected debloat items:")
+                    );
+                    return CustomizeAction::None;
+                }
+            }
+
+            // Bottom Action Row (y: py+ph-98..py+ph-54): RUN DEBLOAT | RESTORE DEFAULTS
+            if x >= cx && x <= cx + cw && y >= py + ph - 98.0 && y <= py + ph - 54.0 {
+                if self.debloat_busy {
+                    return CustomizeAction::None;
+                }
+                if x < cx + cw * 0.52 {
+                    let sel = match self.debloat_mode {
+                        DebloatMode::Full => DebloatSelection::full(),
+                        DebloatMode::Customize => self.debloat_selection,
+                    };
+                    if sel.selected_count() == 0 {
+                        self.status_line = tr(
+                            self.lang,
+                            "Pilih minimal 1 app atau service terlebih dahulu.",
+                            "Select at least 1 app or service first.",
+                        )
+                        .to_string();
+                        return CustomizeAction::None;
+                    }
+                    self.debloat_busy = true;
+                    self.status_line = tr(
+                        self.lang,
+                        "Menjalankan Windows Debloat di background (backup otomatis)...",
+                        "Running Windows Debloat in background (auto-backup enabled)...",
+                    )
+                    .to_string();
+                    return CustomizeAction::RunDebloat(sel);
+                } else {
+                    self.debloat_busy = true;
+                    self.status_line = tr(
+                        self.lang,
+                        "Memulihkan Windows Services & Registry ke default dari backup...",
+                        "Restoring Windows Services & Registry defaults from backup...",
+                    )
+                    .to_string();
+                    return CustomizeAction::RestoreDebloatDefaults;
+                }
             }
             return CustomizeAction::None;
         }
@@ -1281,8 +1393,413 @@ impl CustomizeStudio {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
                 }
+            } else if self.active_section == 4 {
+                // Dedicated Windows Debloat & Services Tab (Full Debloat vs Customize)
+                if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
+                    let hdr: Vec<u16> = tr(
+                        self.lang,
+                        "WINDOWS DEBLOAT · APPS & SERVICES (100% AMAN & REVERSIBLE)",
+                        "WINDOWS DEBLOAT · APPS & SERVICES (100% SAFE & REVERSIBLE)",
+                    )
+                    .encode_utf16()
+                    .collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &hdr,
+                        &hfmt,
+                        &D2D_RECT_F {
+                            left: cx,
+                            top: py + 52.0,
+                            right: cx + cw,
+                            bottom: py + 70.0,
+                        },
+                        &red,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+
+                // Mode Switcher Pill: FULL DEBLOAT | CUSTOMIZE
+                let mode_bg = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx,
+                        top: py + 74.0,
+                        right: cx + cw,
+                        bottom: py + 108.0,
+                    },
+                    radiusX: 12.0,
+                    radiusY: 12.0,
+                };
+                dc.FillRoundedRectangle(&mode_bg, &card);
+                dc.DrawRoundedRectangle(&mode_bg, &border, 1.0, None);
+                let half_w = (cw - 8.0) * 0.5;
+                let modes = [
+                    (
+                        DebloatMode::Full,
+                        tr(self.lang, "FULL DEBLOAT (16 ITEM)", "FULL DEBLOAT (16 ITEMS)"),
+                    ),
+                    (
+                        DebloatMode::Customize,
+                        tr(self.lang, "CUSTOMIZE (PILIH MANUAL)", "CUSTOMIZE (PICK ITEMS)"),
+                    ),
+                ];
+                if let Ok(mfmt) = fonts.format(FONT_MONO, 10.5, true, true) {
+                    for (i, (m, lbl)) in modes.iter().enumerate() {
+                        let active = self.debloat_mode == *m;
+                        let bx = cx + 4.0 + i as f32 * half_w;
+                        let br = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: bx,
+                                top: py + 78.0,
+                                right: bx + half_w,
+                                bottom: py + 104.0,
+                            },
+                            radiusX: 9.0,
+                            radiusY: 9.0,
+                        };
+                        if active {
+                            dc.FillRoundedRectangle(&br, &white);
+                        }
+                        let t: Vec<u16> = lbl.encode_utf16().collect();
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &t,
+                            &mfmt,
+                            &br.rect,
+                            if active { &black } else { &muted },
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                }
+
+                if self.debloat_mode == DebloatMode::Full {
+                    // Clean 2-card Full Debloat Summary
+                    let col_gap = 12.0;
+                    let col_w = (cw - col_gap) * 0.5;
+                    let cards_info = [
+                        (
+                            tr(self.lang, "8 GRUP APP BAWAAN", "8 BLOATWARE APP GROUPS"),
+                            "• Bing News & Weather\n• Xbox Game Bar & TCUI\n• Clipchamp & Solitaire\n• Cortana & Teams Chat\n• Feedback, Get Help & Tips\n• Maps, People & Mail\n• Quick Assist & Dev Home\n• Phone Link & Office Hub",
+                        ),
+                        (
+                            tr(self.lang, "8 SERVICES & TWEAKS", "8 SERVICES & TWEAKS"),
+                            "• DiagTrack Telemetry\n• SysMain (Superfetch)\n• Windows Search Index\n• Maps & Location Broker\n• Retail Demo & Error Rep.\n• Fax & Remote Registry\n• Widgets WebView2 & Copilot\n• Telemetry & Bg Apps Policy",
+                        ),
+                    ];
+                    for (i, (title, body)) in cards_info.iter().enumerate() {
+                        let bx = cx + i as f32 * (col_w + col_gap);
+                        let cr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: bx,
+                                top: py + 124.0,
+                                right: bx + col_w,
+                                bottom: py + 332.0,
+                            },
+                            radiusX: 14.0,
+                            radiusY: 14.0,
+                        };
+                        dc.FillRoundedRectangle(&cr, &card);
+                        dc.DrawRoundedRectangle(&cr, &border, 1.0, None);
+                        if let Ok(tfmt) = fonts.format(FONT_MONO, 9.5, true, false) {
+                            let tt: Vec<u16> = title.encode_utf16().collect();
+                            ID2D1RenderTarget::DrawText(
+                                dc,
+                                &tt,
+                                &tfmt,
+                                &D2D_RECT_F {
+                                    left: bx + 14.0,
+                                    top: py + 136.0,
+                                    right: bx + col_w - 14.0,
+                                    bottom: py + 154.0,
+                                },
+                                &white,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                        if let Ok(bfmt) = fonts.format(FONT_SANS, 11.5, false, false) {
+                            let bt: Vec<u16> = body.encode_utf16().collect();
+                            ID2D1RenderTarget::DrawText(
+                                dc,
+                                &bt,
+                                &bfmt,
+                                &D2D_RECT_F {
+                                    left: bx + 14.0,
+                                    top: py + 158.0,
+                                    right: bx + col_w - 12.0,
+                                    bottom: py + 324.0,
+                                },
+                                &muted,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                    }
+
+                    // Safety guarantee strip
+                    let safe_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: cx,
+                            top: py + 344.0,
+                            right: cx + cw,
+                            bottom: py + 392.0,
+                        },
+                        radiusX: 12.0,
+                        radiusY: 12.0,
+                    };
+                    dc.FillRoundedRectangle(&safe_rr, &card);
+                    dc.DrawRoundedRectangle(&safe_rr, &border, 1.0, None);
+                    if let Ok(sfmt) = fonts.format(FONT_SANS, 11.0, false, false) {
+                        let st: Vec<u16> = tr(
+                            self.lang,
+                            "Aman untuk Gaming & Kerja: Microsoft Store, Snipping Tool, Photos, Calculator, Defender & Riot Vanguard TIDAK disentuh. Status asli semua service otomatis di-backup sebelum diubah.",
+                            "Safe for Gaming & Work: Microsoft Store, Snipping Tool, Photos, Calculator, Defender & Riot Vanguard are NEVER touched. Original service states are auto-backed up before changes.",
+                        )
+                        .encode_utf16()
+                        .collect();
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &st,
+                            &sfmt,
+                            &D2D_RECT_F {
+                                left: cx + 14.0,
+                                top: py + 351.0,
+                                right: cx + cw - 14.0,
+                                bottom: py + 388.0,
+                            },
+                            &muted,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                } else {
+                    // Customize Interactive 2-Column Checklist (8 Apps + 8 Services)
+                    let col_gap = 12.0;
+                    let col_w = (cw - col_gap) * 0.5;
+                    if let Ok(cfmt) = fonts.format(FONT_MONO, 9.5, true, false) {
+                        let l_hdr: Vec<u16> = tr(
+                            self.lang,
+                            "WINDOWS APPS (KLIK UNTUK CENTANG)",
+                            "WINDOWS APPS (CLICK TO TOGGLE)",
+                        )
+                        .encode_utf16()
+                        .collect();
+                        let r_hdr: Vec<u16> = tr(
+                            self.lang,
+                            "SERVICES & TWEAKS (REVERSIBLE)",
+                            "SERVICES & TWEAKS (REVERSIBLE)",
+                        )
+                        .encode_utf16()
+                        .collect();
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &l_hdr,
+                            &cfmt,
+                            &D2D_RECT_F {
+                                left: cx + 2.0,
+                                top: py + 120.0,
+                                right: cx + col_w,
+                                bottom: py + 138.0,
+                            },
+                            &white,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                        ID2D1RenderTarget::DrawText(
+                            dc,
+                            &r_hdr,
+                            &cfmt,
+                            &D2D_RECT_F {
+                                left: cx + col_w + col_gap + 2.0,
+                                top: py + 120.0,
+                                right: cx + cw,
+                                bottom: py + 138.0,
+                            },
+                            &white,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+
+                    if let Ok(ifmt) = fonts.format(FONT_SANS, 11.5, false, false) {
+                        for row in 0..8 {
+                            let ry = py + 142.0 + row as f32 * 32.0;
+                            // Left column: App item
+                            let app_checked = self.debloat_selection.apps[row];
+                            let app_rr = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: cx,
+                                    top: ry,
+                                    right: cx + col_w,
+                                    bottom: ry + 27.0,
+                                },
+                                radiusX: 8.0,
+                                radiusY: 8.0,
+                            };
+                            dc.FillRoundedRectangle(&app_rr, &card);
+                            dc.DrawRoundedRectangle(
+                                &app_rr,
+                                if app_checked { &red } else { &dim },
+                                1.0,
+                                None,
+                            );
+                            dc.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: cx + 14.0,
+                                        y: ry + 13.5,
+                                    },
+                                    radiusX: 4.5,
+                                    radiusY: 4.5,
+                                },
+                                if app_checked { &red } else { &dim },
+                            );
+                            let app_lbl = if self.lang == Language::Id {
+                                DEBLOAT_APPS[row].label_id
+                            } else {
+                                DEBLOAT_APPS[row].label_en
+                            };
+                            let at: Vec<u16> = app_lbl.encode_utf16().collect();
+                            ID2D1RenderTarget::DrawText(
+                                dc,
+                                &at,
+                                &ifmt,
+                                &D2D_RECT_F {
+                                    left: cx + 26.0,
+                                    top: ry + 5.0,
+                                    right: cx + col_w - 8.0,
+                                    bottom: ry + 24.0,
+                                },
+                                if app_checked { &white } else { &muted },
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+
+                            // Right column: Service/Tweak item
+                            let sx = cx + col_w + col_gap;
+                            let svc_checked = self.debloat_selection.services[row];
+                            let svc_rr = D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: sx,
+                                    top: ry,
+                                    right: sx + col_w,
+                                    bottom: ry + 27.0,
+                                },
+                                radiusX: 8.0,
+                                radiusY: 8.0,
+                            };
+                            dc.FillRoundedRectangle(&svc_rr, &card);
+                            dc.DrawRoundedRectangle(
+                                &svc_rr,
+                                if svc_checked { &red } else { &dim },
+                                1.0,
+                                None,
+                            );
+                            dc.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: sx + 14.0,
+                                        y: ry + 13.5,
+                                    },
+                                    radiusX: 4.5,
+                                    radiusY: 4.5,
+                                },
+                                if svc_checked { &red } else { &dim },
+                            );
+                            let svc_lbl = if self.lang == Language::Id {
+                                DEBLOAT_SERVICES[row].label_id
+                            } else {
+                                DEBLOAT_SERVICES[row].label_en
+                            };
+                            let st: Vec<u16> = svc_lbl.encode_utf16().collect();
+                            ID2D1RenderTarget::DrawText(
+                                dc,
+                                &st,
+                                &ifmt,
+                                &D2D_RECT_F {
+                                    left: sx + 26.0,
+                                    top: ry + 5.0,
+                                    right: sx + col_w - 8.0,
+                                    bottom: ry + 24.0,
+                                },
+                                if svc_checked { &white } else { &muted },
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                    }
+                }
+
+                // Bottom Action Buttons: RUN DEBLOAT | RESTORE DEFAULTS
+                let btn_gap = 12.0;
+                let left_w = (cw - btn_gap) * 0.54;
+                let right_w = cw - btn_gap - left_w;
+                let run_rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx,
+                        top: py + ph - 98.0,
+                        right: cx + left_w,
+                        bottom: py + ph - 54.0,
+                    },
+                    radiusX: 12.0,
+                    radiusY: 12.0,
+                };
+                dc.FillRoundedRectangle(&run_rr, if self.debloat_busy { &card } else { &red });
+                let rest_rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx + left_w + btn_gap,
+                        top: py + ph - 98.0,
+                        right: cx + left_w + btn_gap + right_w,
+                        bottom: py + ph - 54.0,
+                    },
+                    radiusX: 12.0,
+                    radiusY: 12.0,
+                };
+                dc.FillRoundedRectangle(&rest_rr, &card);
+                dc.DrawRoundedRectangle(&rest_rr, &border, 1.0, None);
+
+                if let Ok(bfmt) = fonts.format(FONT_MONO, 10.5, true, true) {
+                    let run_lbl = if self.debloat_busy {
+                        tr(self.lang, "MEMPROSES DEBLOAT...", "RUNNING DEBLOAT...").to_string()
+                    } else if self.debloat_mode == DebloatMode::Full {
+                        tr(self.lang, "JALANKAN FULL DEBLOAT", "RUN FULL DEBLOAT").to_string()
+                    } else {
+                        let cnt = self.debloat_selection.selected_count();
+                        format!(
+                            "{} ({cnt})",
+                            tr(self.lang, "TERAPKAN PILIHAN", "APPLY SELECTED")
+                        )
+                    };
+                    let rt: Vec<u16> = run_lbl.encode_utf16().collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &rt,
+                        &bfmt,
+                        &run_rr.rect,
+                        &white,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                    let rst: Vec<u16> = tr(
+                        self.lang,
+                        "PULIHKAN DEFAULT",
+                        "RESTORE DEFAULTS",
+                    )
+                    .encode_utf16()
+                    .collect();
+                    ID2D1RenderTarget::DrawText(
+                        dc,
+                        &rst,
+                        &bfmt,
+                        &rest_rr.rect,
+                        &white,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
             } else {
-                // Customize & Optimizer Controls (Sections 1..=4)
+                // Customize & Optimizer Controls (Sections 1..=3)
                 if let Ok(hfmt) = fonts.format(FONT_MONO, 10.0, true, false) {
                     let h1: Vec<u16> = tr(
                         self.lang,
@@ -2109,5 +2626,25 @@ mod tests {
         assert!((y1 - (y0 + 70.0)).abs() < 1.0);
         studio.on_mouse_up();
         assert!(!studio.dragging_window);
+
+        // Sidebar item 4 (`Windows Debloat`) supports Full Debloat vs Customize toggle + Apply
+        let (px, py, pw, ph) = studio.panel_rect();
+        let cx = px + 210.0;
+        let cw = pw - 234.0;
+        let _ = studio.hit_test_click(px + 60.0, py + 108.0 + 4.0 * 40.0 + 16.0);
+        assert_eq!(studio.active_section, 4);
+        assert_eq!(studio.debloat_mode, DebloatMode::Full);
+
+        // Switch to Customize mode
+        let _ = studio.hit_test_click(cx + cw * 0.75, py + 90.0);
+        assert_eq!(studio.debloat_mode, DebloatMode::Customize);
+        let before = studio.debloat_selection.apps[0];
+        // Toggle first Windows app checkbox
+        let _ = studio.hit_test_click(cx + 40.0, py + 154.0);
+        assert_eq!(studio.debloat_selection.apps[0], !before);
+        // Click Apply Selected -> emits RunDebloat with custom selection
+        let run_act = studio.hit_test_click(cx + 80.0, py + ph - 76.0);
+        assert_eq!(run_act, CustomizeAction::RunDebloat(studio.debloat_selection));
+        assert!(studio.debloat_busy);
     }
 }

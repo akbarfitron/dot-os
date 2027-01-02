@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     BOOL, COLORREF, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, RECT,
@@ -779,6 +782,372 @@ impl Drop for ShellGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct DebloatAppEntry {
+    pub id: &'static str,
+    pub label_id: &'static str,
+    pub label_en: &'static str,
+    pub packages: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DebloatServiceEntry {
+    pub id: &'static str,
+    pub label_id: &'static str,
+    pub label_en: &'static str,
+    pub services: &'static [&'static str],
+    pub tweaks: &'static [TweakId],
+}
+
+/// 8 safe removable Windows 10/11 bloatware groups.
+/// Never includes Microsoft Store, Snipping Tool, Photos, Calculator, Terminal, or Security.
+pub const DEBLOAT_APPS: [DebloatAppEntry; 8] = [
+    DebloatAppEntry {
+        id: "bing_news_weather",
+        label_id: "Bing News & Weather",
+        label_en: "Bing News & Weather",
+        packages: &["Microsoft.BingNews", "Microsoft.BingWeather"],
+    },
+    DebloatAppEntry {
+        id: "xbox_overlay",
+        label_id: "Xbox Game Bar & TCUI",
+        label_en: "Xbox Game Bar & TCUI",
+        packages: &[
+            "Microsoft.XboxGamingOverlay",
+            "Microsoft.Xbox.TCUI",
+            "Microsoft.XboxSpeechToTextOverlay",
+        ],
+    },
+    DebloatAppEntry {
+        id: "clipchamp_solitaire",
+        label_id: "Clipchamp & Solitaire",
+        label_en: "Clipchamp & Solitaire",
+        packages: &["Clipchamp.Clipchamp", "Microsoft.MicrosoftSolitaireCollection"],
+    },
+    DebloatAppEntry {
+        id: "cortana_teams",
+        label_id: "Cortana & Teams Chat",
+        label_en: "Cortana & Teams Chat",
+        packages: &["Microsoft.549981C3F5F10", "MicrosoftTeams"],
+    },
+    DebloatAppEntry {
+        id: "feedback_tips",
+        label_id: "Feedback, Get Help & Tips",
+        label_en: "Feedback, Get Help & Tips",
+        packages: &[
+            "Microsoft.WindowsFeedbackHub",
+            "Microsoft.GetHelp",
+            "Microsoft.Getstarted",
+        ],
+    },
+    DebloatAppEntry {
+        id: "maps_people_mail",
+        label_id: "Maps, People & Mail",
+        label_en: "Maps, People & Mail",
+        packages: &[
+            "Microsoft.WindowsMaps",
+            "Microsoft.People",
+            "microsoft.windowscommunicationsapps",
+        ],
+    },
+    DebloatAppEntry {
+        id: "quickassist_devhome",
+        label_id: "Quick Assist & Dev Home",
+        label_en: "Quick Assist & Dev Home",
+        packages: &[
+            "MicrosoftCorporationII.QuickAssist",
+            "Microsoft.Windows.DevHome",
+            "MicrosoftCorporationII.MicrosoftFamily",
+        ],
+    },
+    DebloatAppEntry {
+        id: "phonelink_officehub",
+        label_id: "Phone Link & Office Hub",
+        label_en: "Phone Link & Office Hub",
+        packages: &[
+            "Microsoft.YourPhone",
+            "Microsoft.MicrosoftOfficeHub",
+            "Microsoft.Todos",
+        ],
+    },
+];
+
+/// 8 safe toggleable Windows background services & Atlas-style registry tweaks.
+pub const DEBLOAT_SERVICES: [DebloatServiceEntry; 8] = [
+    DebloatServiceEntry {
+        id: "diagtrack",
+        label_id: "DiagTrack Telemetry",
+        label_en: "DiagTrack Telemetry",
+        services: &["DiagTrack", "dmwappushservice"],
+        tweaks: &[],
+    },
+    DebloatServiceEntry {
+        id: "sysmain",
+        label_id: "SysMain (Superfetch)",
+        label_en: "SysMain (Superfetch)",
+        services: &["SysMain"],
+        tweaks: &[],
+    },
+    DebloatServiceEntry {
+        id: "wsearch",
+        label_id: "Windows Search Index",
+        label_en: "Windows Search Index",
+        services: &["WSearch"],
+        tweaks: &[],
+    },
+    DebloatServiceEntry {
+        id: "mapsbroker",
+        label_id: "Maps & Location Broker",
+        label_en: "Maps & Location Broker",
+        services: &["MapsBroker"],
+        tweaks: &[],
+    },
+    DebloatServiceEntry {
+        id: "retail_wer",
+        label_id: "Retail Demo & Error Rep.",
+        label_en: "Retail Demo & Error Rep.",
+        services: &["RetailDemo", "WerSvc"],
+        tweaks: &[],
+    },
+    DebloatServiceEntry {
+        id: "fax_remotereg",
+        label_id: "Fax & Remote Registry",
+        label_en: "Fax & Remote Registry",
+        services: &["Fax", "RemoteRegistry"],
+        tweaks: &[],
+    },
+    DebloatServiceEntry {
+        id: "widgets_copilot",
+        label_id: "Widgets WebView2 & Copilot",
+        label_en: "Widgets WebView2 & Copilot",
+        services: &[],
+        tweaks: &[TweakId::DisableWidgetsWebView2, TweakId::DisableCopilot],
+    },
+    DebloatServiceEntry {
+        id: "telemetry_bgapps",
+        label_id: "Telemetry & Bg Apps Policy",
+        label_en: "Telemetry & Bg Apps Policy",
+        services: &[],
+        tweaks: &[TweakId::DisableTelemetry, TweakId::DisableBackgroundApps],
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebloatSelection {
+    pub apps: [bool; 8],
+    pub services: [bool; 8],
+}
+
+impl DebloatSelection {
+    /// Selects all 8 safe bloatware app groups and all 8 safe services/tweaks.
+    pub const fn full() -> Self {
+        Self {
+            apps: [true; 8],
+            services: [true; 8],
+        }
+    }
+
+    /// Recommended Customize default: leaves Xbox Game Bar & Windows Search unchecked by default.
+    pub const fn recommended() -> Self {
+        Self {
+            apps: [true, false, true, true, true, true, true, true],
+            services: [true, true, false, true, true, true, true, true],
+        }
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.apps.iter().filter(|&&b| b).count() + self.services.iter().filter(|&&b| b).count()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DebloatSummary {
+    pub apps_targeted: usize,
+    pub services_disabled: usize,
+    pub tweaks_applied: usize,
+    pub requires_admin: bool,
+    pub message_id: String,
+    pub message_en: String,
+}
+
+const CREATE_NO_WINDOW_OPT: u32 = 0x0800_0000;
+
+fn service_backup_path(backup_path: &Path) -> PathBuf {
+    backup_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("debloat-services-backup.json")
+}
+
+fn query_service_start_type(svc: &str) -> Option<String> {
+    let out = Command::new("sc.exe")
+        .args(["qc", svc])
+        .creation_flags(CREATE_NO_WINDOW_OPT)
+        .output()
+        .ok()?;
+    let txt = String::from_utf8_lossy(&out.stdout);
+    for line in txt.lines() {
+        let upper = line.to_ascii_uppercase();
+        if upper.contains("START_TYPE") {
+            if upper.contains("DELAYED") {
+                return Some("delayed-auto".to_string());
+            } else if upper.contains("AUTO_START") {
+                return Some("auto".to_string());
+            } else if upper.contains("DEMAND_START") {
+                return Some("demand".to_string());
+            } else if upper.contains("DISABLED") {
+                return Some("disabled".to_string());
+            }
+        }
+    }
+    None
+}
+
+fn save_service_backup_if_missing(path: &Path, map: &BTreeMap<String, String>) -> std::io::Result<bool> {
+    if path.exists() {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_vec_pretty(map)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    fs::write(path, json)?;
+    Ok(true)
+}
+
+/// Runs Windows Debloat (selected Appx packages + Windows services + Atlas registry tweaks).
+/// Safe to invoke on a background thread; backs up original service start types automatically.
+pub fn run_debloat(selection: DebloatSelection, backup_path: &Path) -> DebloatSummary {
+    let mut pkgs: Vec<&str> = Vec::new();
+    let mut apps_targeted = 0usize;
+    for (idx, enabled) in selection.apps.iter().enumerate() {
+        if *enabled {
+            apps_targeted += 1;
+            pkgs.extend_from_slice(DEBLOAT_APPS[idx].packages);
+        }
+    }
+
+    if !pkgs.is_empty() {
+        let ps_list = pkgs
+            .iter()
+            .map(|p| format!("'{}'", p))
+            .collect::<Vec<_>>()
+            .join(",");
+        let script = format!(
+            "$ErrorActionPreference='SilentlyContinue'; foreach ($n in @({ps_list})) {{ Get-AppxPackage -Name $n | Remove-AppxPackage -ErrorAction SilentlyContinue }}"
+        );
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW_OPT)
+            .output();
+    }
+
+    // Back up original service startup types once before disabling any service.
+    let svc_bkp_path = service_backup_path(backup_path);
+    let mut orig_services: BTreeMap<String, String> = BTreeMap::new();
+    let mut target_services: Vec<&str> = Vec::new();
+    let mut target_tweaks: Vec<TweakId> = Vec::new();
+    for (idx, enabled) in selection.services.iter().enumerate() {
+        if *enabled {
+            target_services.extend_from_slice(DEBLOAT_SERVICES[idx].services);
+            target_tweaks.extend_from_slice(DEBLOAT_SERVICES[idx].tweaks);
+        }
+    }
+    if !target_services.is_empty() && !svc_bkp_path.exists() {
+        for &svc in &target_services {
+            if let Some(st) = query_service_start_type(svc) {
+                orig_services.insert(svc.to_string(), st);
+            }
+        }
+        let _ = save_service_backup_if_missing(&svc_bkp_path, &orig_services);
+    }
+
+    let mut services_disabled = 0usize;
+    let mut requires_admin = false;
+    for &svc in &target_services {
+        let _ = Command::new("sc.exe")
+            .args(["stop", svc])
+            .creation_flags(CREATE_NO_WINDOW_OPT)
+            .output();
+        if let Ok(out) = Command::new("sc.exe")
+            .args(["config", svc, "start=", "disabled"])
+            .creation_flags(CREATE_NO_WINDOW_OPT)
+            .output()
+        {
+            if out.status.success() {
+                services_disabled += 1;
+            } else if out.status.code() == Some(5) {
+                requires_admin = true;
+            }
+        }
+    }
+
+    let mut tweaks_applied = 0usize;
+    for tid in target_tweaks {
+        let res = apply_tweak(tid, backup_path);
+        if res.applied {
+            tweaks_applied += 1;
+        }
+        if res.requires_admin {
+            requires_admin = true;
+        }
+    }
+
+    let message_id = if requires_admin {
+        format!(
+            "Debloat selesai: {apps_targeted} grup app, {services_disabled} service, {tweaks_applied} tweak (sebagian butuh Admin)."
+        )
+    } else {
+        format!(
+            "Debloat selesai: {apps_targeted} grup app, {services_disabled} service, {tweaks_applied} tweak diterapkan."
+        )
+    };
+    let message_en = if requires_admin {
+        format!(
+            "Debloat done: {apps_targeted} app groups, {services_disabled} services, {tweaks_applied} tweaks (some need Admin)."
+        )
+    } else {
+        format!(
+            "Debloat done: {apps_targeted} app groups, {services_disabled} services, {tweaks_applied} tweaks applied."
+        )
+    };
+
+    DebloatSummary {
+        apps_targeted,
+        services_disabled,
+        tweaks_applied,
+        requires_admin,
+        message_id,
+        message_en,
+    }
+}
+
+/// Restores all Windows services from `debloat-services-backup.json` and registry tweaks from `backup_path`.
+pub fn restore_debloat_defaults(backup_path: &Path) -> (usize, usize) {
+    let mut restored_services = 0usize;
+    let svc_bkp_path = service_backup_path(backup_path);
+    if let Ok(raw) = fs::read_to_string(&svc_bkp_path) {
+        if let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(&raw) {
+            for (svc, start_mode) in map {
+                if let Ok(out) = Command::new("sc.exe")
+                    .args(["config", &svc, "start=", &start_mode])
+                    .creation_flags(CREATE_NO_WINDOW_OPT)
+                    .output()
+                {
+                    if out.status.success() {
+                        restored_services += 1;
+                    }
+                }
+            }
+        }
+    }
+    let reg_results = restore_all_defaults(backup_path);
+    let restored_tweaks = reg_results.iter().filter(|r| r.applied).count();
+    (restored_services, restored_tweaks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,5 +1236,47 @@ mod tests {
         let guard = ShellGuard::new();
         assert!(!guard.taskbar_hidden);
         drop(guard);
+    }
+
+    #[test]
+    fn debloat_catalog_is_safe_and_preserves_core_windows_apps() {
+        let full = DebloatSelection::full();
+        assert_eq!(full.selected_count(), 16);
+        let rec = DebloatSelection::recommended();
+        assert_eq!(rec.selected_count(), 14);
+        assert!(!rec.apps[1], "Xbox overlay should be opt-in on recommended");
+        assert!(!rec.services[2], "Windows Search should be opt-in on recommended");
+
+        let forbidden = [
+            "WindowsStore",
+            "ScreenSketch",
+            "Windows.Photos",
+            "WindowsCalculator",
+            "WindowsTerminal",
+            "SecHealthUI",
+        ];
+        for app in DEBLOAT_APPS {
+            for pkg in app.packages {
+                for bad in forbidden {
+                    assert!(
+                        !pkg.contains(bad),
+                        "Debloat catalog must NEVER touch core app {bad} (found {pkg})"
+                    );
+                }
+            }
+        }
+
+        // Service backup file never overwrites original snapshot.
+        let dir = temp_test_dir("svc_backup");
+        let path = dir.join("debloat-services-backup.json");
+        let mut first = BTreeMap::new();
+        first.insert("SysMain".to_string(), "auto".to_string());
+        assert!(save_service_backup_if_missing(&path, &first).unwrap());
+        let mut second = BTreeMap::new();
+        second.insert("SysMain".to_string(), "disabled".to_string());
+        assert!(!save_service_backup_if_missing(&path, &second).unwrap());
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"auto\""));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

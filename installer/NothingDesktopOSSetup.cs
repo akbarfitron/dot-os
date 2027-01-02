@@ -17,7 +17,7 @@ namespace NothingDesktopOSSetup
     {
         public const string AppName = "Nothing Desktop OS";
         public const string AppExe = "nothing-os.exe";
-        public const string AppVersion = "1.2.4";
+        public const string AppVersion = "1.2.5";
         public const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\NothingDesktopOS";
         public const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -289,7 +289,7 @@ namespace NothingDesktopOSSetup
             try
             {
                 string args = enable
-                    ? "/Create /TN \"" + taskName + "\" /TR \"\\\"" + exePath + "\\\"\" /SC ONLOGON /F"
+                    ? "/Create /TN \"" + taskName + "\" /TR \"\\\"" + exePath + "\\\"\" /SC ONLOGON /RL HIGHEST /F"
                     : "/Delete /TN \"" + taskName + "\" /F";
                 ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", args)
                 {
@@ -297,9 +297,25 @@ namespace NothingDesktopOSSetup
                     WindowStyle = ProcessWindowStyle.Hidden,
                     UseShellExecute = false
                 };
+                int exitCode = -1;
                 using (Process p = Process.Start(psi))
                 {
-                    if (p != null) p.WaitForExit(3000);
+                    if (p != null) { p.WaitForExit(3000); exitCode = p.ExitCode; }
+                }
+                if (enable && exitCode != 0)
+                {
+                    ProcessStartInfo fb = new ProcessStartInfo(
+                        "schtasks.exe",
+                        "/Create /TN \"" + taskName + "\" /TR \"\\\"" + exePath + "\\\"\" /SC ONLOGON /F")
+                    {
+                        CreateNoWindow = true,
+                        WindowStyle = ProcessWindowStyle.Hidden,
+                        UseShellExecute = false
+                    };
+                    using (Process p2 = Process.Start(fb))
+                    {
+                        if (p2 != null) p2.WaitForExit(3000);
+                    }
                 }
             }
             catch { }

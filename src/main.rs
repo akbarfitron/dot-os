@@ -15,6 +15,10 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -28,9 +32,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PeekMessageW,
     PostMessageW, SetForegroundWindow, SetProcessDPIAware, SetWindowPos, ShowWindow,
     TranslateMessage, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, MSG, PM_REMOVE,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, SW_SHOWNORMAL, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 use nothing_os::apps::{NothingCalculator, NothingNotes};
@@ -43,7 +48,8 @@ use nothing_os::gpu::{
 };
 use nothing_os::input::{HotkeyEvent, KeyboardHookHandle};
 use nothing_os::optimizer::{
-    apply_tweak, default_backup_path, restore_all_defaults, ShellGuard, TweakId,
+    apply_tweak, default_backup_path, restore_all_defaults, restore_debloat_defaults, run_debloat,
+    ShellGuard, TweakId,
 };
 use nothing_os::shell::audio::{
     get_master_volume_and_mute, step_master_volume, toggle_master_mute,
@@ -496,6 +502,145 @@ fn restore_foreground(hwnd_raw: isize) {
         }
         if attached_fg {
             let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WindowSnapMode {
+    LeftHalf,
+    RightHalf,
+    Maximize,
+    Center,
+    PrevMonitor,
+    NextMonitor,
+}
+
+unsafe extern "system" fn collect_monitors_proc(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rc: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<(HMONITOR, RECT)>);
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+        list.push((hmon, mi.rcWork));
+    }
+    BOOL(1)
+}
+
+fn snap_or_move_window(hwnd_raw: isize, mode: WindowSnapMode) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+    unsafe {
+        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return;
+        }
+        let work = mi.rcWork;
+        let ww = (work.right - work.left).max(400);
+        let wh = (work.bottom - work.top).max(300);
+
+        match mode {
+            WindowSnapMode::Maximize => {
+                let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+                return;
+            }
+            WindowSnapMode::LeftHalf => {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    work.left,
+                    work.top,
+                    ww / 2,
+                    wh,
+                    SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
+            }
+            WindowSnapMode::RightHalf => {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let half = ww / 2;
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    work.left + half,
+                    work.top,
+                    ww - half,
+                    wh,
+                    SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
+            }
+            WindowSnapMode::Center => {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let cw = ((ww as f32) * 0.74).round() as i32;
+                let ch = ((wh as f32) * 0.80).round() as i32;
+                let cx = work.left + (ww - cw) / 2;
+                let cy = work.top + (wh - ch) / 2;
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    SWP_NOZORDER | SWP_SHOWWINDOW,
+                );
+            }
+            WindowSnapMode::PrevMonitor | WindowSnapMode::NextMonitor => {
+                let mut mons: Vec<(HMONITOR, RECT)> = Vec::new();
+                let _ = EnumDisplayMonitors(
+                    HDC::default(),
+                    None,
+                    Some(collect_monitors_proc),
+                    LPARAM(&mut mons as *mut Vec<(HMONITOR, RECT)> as isize),
+                );
+                if mons.len() <= 1 {
+                    let fallback = if matches!(mode, WindowSnapMode::PrevMonitor) {
+                        WindowSnapMode::LeftHalf
+                    } else {
+                        WindowSnapMode::RightHalf
+                    };
+                    snap_or_move_window(hwnd_raw, fallback);
+                    return;
+                }
+                mons.sort_by_key(|(_, r)| (r.left, r.top));
+                let cur_idx = mons.iter().position(|(m, _)| *m == hmon).unwrap_or(0);
+                let next_idx = if matches!(mode, WindowSnapMode::NextMonitor) {
+                    (cur_idx + 1) % mons.len()
+                } else {
+                    (cur_idx + mons.len() - 1) % mons.len()
+                };
+                let dst = mons[next_idx].1;
+                let dw = (dst.right - dst.left).max(400);
+                let dh = (dst.bottom - dst.top).max(300);
+                let mut cur = RECT::default();
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let (w, h) = if GetWindowRect(hwnd, &mut cur).is_ok() {
+                    (
+                        (cur.right - cur.left).clamp(480, dw),
+                        (cur.bottom - cur.top).clamp(320, dh),
+                    )
+                } else {
+                    (((dw as f32) * 0.75) as i32, ((dh as f32) * 0.80) as i32)
+                };
+                let x = dst.left + (dw - w) / 2;
+                let y = dst.top + (dh - h) / 2;
+                let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOZORDER | SWP_SHOWWINDOW);
+            }
         }
     }
 }
@@ -975,6 +1120,7 @@ fn main() {
 
     let wa_rx = spawn_wa_notification_watcher();
     let (update_tx, update_rx) = std::sync::mpsc::channel::<UpdateEvent>();
+    let (debloat_tx, debloat_rx) = std::sync::mpsc::channel::<(String, String)>();
     spawn_startup_update_check(update_tx.clone());
     let mut pending_update: Option<UpdateInfo> = None;
     let (kbd_hook, kbd_rx) = KeyboardHookHandle::spawn();
@@ -1415,6 +1561,38 @@ fn main() {
                                 Toast::system("Optimizer", &res.message),
                                 fullscreen_game_now,
                             );
+                        }
+                        CustomizeAction::RunDebloat(sel) => {
+                            let tx = debloat_tx.clone();
+                            let bkp = default_backup_path();
+                            let lang = cfg.language;
+                            std::thread::spawn(move || {
+                                let sum = run_debloat(sel, &bkp);
+                                let msg = if lang == nothing_os::config::Language::Id {
+                                    sum.message_id
+                                } else {
+                                    sum.message_en
+                                };
+                                let _ = tx.send(("Windows Debloat".to_string(), msg));
+                            });
+                        }
+                        CustomizeAction::RestoreDebloatDefaults => {
+                            let tx = debloat_tx.clone();
+                            let bkp = default_backup_path();
+                            let lang = cfg.language;
+                            std::thread::spawn(move || {
+                                let (svcs, tweaks) = restore_debloat_defaults(&bkp);
+                                let msg = if lang == nothing_os::config::Language::Id {
+                                    format!(
+                                        "Dipulihkan: {svcs} service & {tweaks} tweak kembali ke default."
+                                    )
+                                } else {
+                                    format!(
+                                        "Restored: {svcs} services & {tweaks} tweaks back to defaults."
+                                    )
+                                };
+                                let _ = tx.send(("Restore Debloat".to_string(), msg));
+                            });
                         }
                         CustomizeAction::OpenWidgetPicker => {
                             customize.close();
@@ -2034,6 +2212,7 @@ fn main() {
                     );
                     if !was_open {
                         spotlight.open_search();
+                        surface.ensure_topmost();
                     }
                 }
                 HotkeyEvent::OpenAppLibrary => {
@@ -2052,6 +2231,7 @@ fn main() {
                     );
                     if !was_open {
                         start_menu.toggle();
+                        surface.ensure_topmost();
                     }
                 }
                 HotkeyEvent::OpenCustomize => {
@@ -2133,6 +2313,30 @@ fn main() {
                     let (ico, lbl) = notch.active_audio_summary();
                     volume_osd.trigger(pct, muted, ico, &lbl);
                     surface.ensure_topmost();
+                }
+                HotkeyEvent::SnapWindowLeft => {
+                    let target = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
+                    snap_or_move_window(target, WindowSnapMode::LeftHalf);
+                }
+                HotkeyEvent::SnapWindowRight => {
+                    let target = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
+                    snap_or_move_window(target, WindowSnapMode::RightHalf);
+                }
+                HotkeyEvent::SnapWindowUp => {
+                    let target = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
+                    snap_or_move_window(target, WindowSnapMode::Maximize);
+                }
+                HotkeyEvent::SnapWindowDown => {
+                    let target = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
+                    snap_or_move_window(target, WindowSnapMode::Center);
+                }
+                HotkeyEvent::MoveWindowPrevMonitor => {
+                    let target = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
+                    snap_or_move_window(target, WindowSnapMode::PrevMonitor);
+                }
+                HotkeyEvent::MoveWindowNextMonitor => {
+                    let target = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
+                    snap_or_move_window(target, WindowSnapMode::NextMonitor);
                 }
                 HotkeyEvent::Quit => {
                     running = false;
@@ -2367,7 +2571,13 @@ fn main() {
             dirty = true;
         }
 
-        // 2c. Drain background GitHub Releases update events
+        // 2c. Drain background GitHub Releases update events & Windows Debloat results
+        while let Ok((title, msg)) = debloat_rx.try_recv() {
+            customize.debloat_busy = false;
+            customize.status_line = msg.clone();
+            notifications.push_toast(Toast::system(&title, &msg), fullscreen_game_now);
+            dirty = true;
+        }
         while let Ok(ev) = update_rx.try_recv() {
             match ev {
                 UpdateEvent::Available(info) => {
@@ -2507,8 +2717,12 @@ fn main() {
             dirty = true;
         }
 
-        // Keep Gaming WA toast, Alt+Tab, and Volume OSD reliably above Borderless / Fullscreen apps.
-        if (!notifications.active_toasts.is_empty() || alt_tab.open || volume_osd.is_active())
+        // Keep Gaming WA toast, Alt+Tab, Volume OSD, Start Menu, and Spotlight reliably above Borderless / Fullscreen apps.
+        if (!notifications.active_toasts.is_empty()
+            || alt_tab.open
+            || volume_osd.is_active()
+            || start_menu.open
+            || spotlight.open)
             && now.duration_since(last_topmost_assert) >= Duration::from_millis(500)
         {
             surface.ensure_topmost();

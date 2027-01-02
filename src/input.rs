@@ -40,6 +40,12 @@ pub enum HotkeyEvent {
     VolumeUp,
     VolumeDown,
     VolumeMute,
+    SnapWindowLeft,
+    SnapWindowRight,
+    SnapWindowUp,
+    SnapWindowDown,
+    MoveWindowPrevMonitor,
+    MoveWindowNextMonitor,
     EmergencyRestoreExplorer,
     Quit,
     KeyChar(char),
@@ -139,8 +145,13 @@ pub fn classify_key_with_caps(
     caps_lock: bool,
     capture_text: bool,
 ) -> Option<HotkeyEvent> {
-    if ctrl && alt && shift && vk == b'R' as u32 {
-        return Some(HotkeyEvent::EmergencyRestoreExplorer);
+    if ctrl && alt && shift {
+        return match vk {
+            x if x == b'R' as u32 => Some(HotkeyEvent::EmergencyRestoreExplorer),
+            x if x == VK_LEFT.0 as u32 => Some(HotkeyEvent::MoveWindowPrevMonitor),
+            x if x == VK_RIGHT.0 as u32 => Some(HotkeyEvent::MoveWindowNextMonitor),
+            _ => None,
+        };
     }
     if ctrl && alt && !shift {
         return match vk {
@@ -151,6 +162,10 @@ pub fn classify_key_with_caps(
             x if x == b'A' as u32 => Some(HotkeyEvent::OpenAppLibrary),
             x if x == b'W' as u32 => Some(HotkeyEvent::DemoWhatsApp),
             x if x == b'Q' as u32 => Some(HotkeyEvent::Quit),
+            x if x == VK_LEFT.0 as u32 => Some(HotkeyEvent::SnapWindowLeft),
+            x if x == VK_RIGHT.0 as u32 => Some(HotkeyEvent::SnapWindowRight),
+            x if x == VK_UP.0 as u32 || x == VK_RETURN.0 as u32 => Some(HotkeyEvent::SnapWindowUp),
+            x if x == VK_DOWN.0 as u32 => Some(HotkeyEvent::SnapWindowDown),
             _ => None,
         };
     }
@@ -337,53 +352,48 @@ unsafe extern "system" fn low_level_keyboard_proc(
             ALT_TAB_ACTIVE.store(alt_tab_state, Ordering::SeqCst);
         }
 
-        // Intercept standalone Windows key tap ONLY when NOT in a fullscreen game, so pressing
-        // Win inside Valorant/fullscreen games behaves 100% natively like Windows!
-        if !game_pass {
-            if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
-                if is_down {
-                    if !WIN_KEY_DOWN.swap(true, Ordering::SeqCst) {
-                        WIN_COMBO_USED.store(false, Ordering::SeqCst);
-                    }
-                } else if is_up {
-                    let was_down = WIN_KEY_DOWN.swap(false, Ordering::SeqCst);
-                    let combo = WIN_COMBO_USED.swap(false, Ordering::SeqCst);
-                    if was_down && !combo {
-                        let dummy = [
-                            INPUT {
-                                r#type: INPUT_KEYBOARD,
-                                Anonymous: INPUT_0 {
-                                    ki: KEYBDINPUT {
-                                        wVk: VIRTUAL_KEY(0xFC),
-                                        ..Default::default()
-                                    },
+        // Intercept standalone Windows key tap everywhere (including Windowed Fullscreen games)
+        // so pressing Win always opens DOTS.OS Start Menu while keeping Win+combos native.
+        if vk == VK_LWIN.0 || vk == VK_RWIN.0 {
+            if is_down {
+                if !WIN_KEY_DOWN.swap(true, Ordering::SeqCst) {
+                    WIN_COMBO_USED.store(false, Ordering::SeqCst);
+                }
+            } else if is_up {
+                let was_down = WIN_KEY_DOWN.swap(false, Ordering::SeqCst);
+                let combo = WIN_COMBO_USED.swap(false, Ordering::SeqCst);
+                if was_down && !combo {
+                    let dummy = [
+                        INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: VIRTUAL_KEY(0xFC),
+                                    ..Default::default()
                                 },
                             },
-                            INPUT {
-                                r#type: INPUT_KEYBOARD,
-                                Anonymous: INPUT_0 {
-                                    ki: KEYBDINPUT {
-                                        wVk: VIRTUAL_KEY(0xFC),
-                                        dwFlags: KEYEVENTF_KEYUP,
-                                        ..Default::default()
-                                    },
+                        },
+                        INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: VIRTUAL_KEY(0xFC),
+                                    dwFlags: KEYEVENTF_KEYUP,
+                                    ..Default::default()
                                 },
                             },
-                        ];
-                        let _ = SendInput(&dummy, std::mem::size_of::<INPUT>() as i32);
-                        if let Ok(guard) = tx_slot().try_lock() {
-                            if let Some(ref tx) = *guard {
-                                let _ = tx.send(HotkeyEvent::OpenAppLibrary);
-                            }
+                        },
+                    ];
+                    let _ = SendInput(&dummy, std::mem::size_of::<INPUT>() as i32);
+                    if let Ok(guard) = tx_slot().try_lock() {
+                        if let Some(ref tx) = *guard {
+                            let _ = tx.send(HotkeyEvent::OpenAppLibrary);
                         }
                     }
                 }
-            } else if is_down && vk != 0xFC && WIN_KEY_DOWN.load(Ordering::SeqCst) {
-                WIN_COMBO_USED.store(true, Ordering::SeqCst);
             }
-        } else {
-            WIN_KEY_DOWN.store(false, Ordering::Relaxed);
-            WIN_COMBO_USED.store(false, Ordering::Relaxed);
+        } else if is_down && vk != 0xFC && WIN_KEY_DOWN.load(Ordering::SeqCst) {
+            WIN_COMBO_USED.store(true, Ordering::SeqCst);
         }
 
         if is_down {
@@ -539,6 +549,34 @@ mod tests {
         assert_eq!(
             classify_key(b'Q' as u32, true, true, false, false),
             Some(HotkeyEvent::Quit)
+        );
+        assert_eq!(
+            classify_key(VK_LEFT.0 as u32, true, true, false, false),
+            Some(HotkeyEvent::SnapWindowLeft)
+        );
+        assert_eq!(
+            classify_key(VK_RIGHT.0 as u32, true, true, false, false),
+            Some(HotkeyEvent::SnapWindowRight)
+        );
+        assert_eq!(
+            classify_key(VK_UP.0 as u32, true, true, false, false),
+            Some(HotkeyEvent::SnapWindowUp)
+        );
+        assert_eq!(
+            classify_key(VK_RETURN.0 as u32, true, true, false, false),
+            Some(HotkeyEvent::SnapWindowUp)
+        );
+        assert_eq!(
+            classify_key(VK_DOWN.0 as u32, true, true, false, false),
+            Some(HotkeyEvent::SnapWindowDown)
+        );
+        assert_eq!(
+            classify_key(VK_LEFT.0 as u32, true, true, true, false),
+            Some(HotkeyEvent::MoveWindowPrevMonitor)
+        );
+        assert_eq!(
+            classify_key(VK_RIGHT.0 as u32, true, true, true, false),
+            Some(HotkeyEvent::MoveWindowNextMonitor)
         );
         // Normal typing passes through untouched when text capture is off.
         assert_eq!(classify_key(b'A' as u32, false, false, false, false), None);

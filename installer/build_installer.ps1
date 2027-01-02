@@ -19,6 +19,7 @@ $srcExe = Join-Path $root "target\release\nothing-os.exe"
 $srcIcons = Join-Path $root "assets\icons"
 $srcFonts = Join-Path $root "assets\fonts"
 $manifestPath = Join-Path $root "installer\app.manifest"
+$setupManifestPath = Join-Path $root "installer\setup.manifest"
 $icoPath = Join-Path $root "assets\nothing-os.ico"
 
 if (-not (Test-Path $srcExe)) {
@@ -218,7 +219,7 @@ $outSetup = Join-Path $dist "NothingDesktopOS-Setup-v$Version.exe"
 & $csc /nologo /target:winexe /optimize+ /platform:anycpu `
     "/out:$outSetup" `
     "/win32icon:$icoPath" `
-    "/win32manifest:$manifestPath" `
+    "/win32manifest:$setupManifestPath" `
     "/resource:$payloadZip,payload.zip" `
     /reference:System.dll `
     /reference:System.Core.dll `

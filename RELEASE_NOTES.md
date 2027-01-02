@@ -5,6 +5,29 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.5 — 2 Januari 2027
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.5.exe`
+
+### Perbaikan Gaming (VALORANT / Elevated Games) & Shortcut Geser App ala Mac
+- **Volume Notch, `Alt+Tab`, & Tombol `Win` Kini Tembus Game Elevated (VALORANT / Riot Vanguard):**
+  - Menghapus pengecualian `game_pass` untuk tombol `Win` di `src/input.rs`, sehingga menekan tombol `Win` di dalam game (mode *Windowed Fullscreen*) tetap membuka **DOTS.OS Start Menu** (kombinasi `Win+E/D/L/Shift+S/Arrow` tetap native).
+  - Menambahkan `surface.ensure_topmost()` untuk Start Menu & Spotlight agar selalu tampil di atas jendela game borderless.
+  - Installer kini mendaftarkan Scheduled Task `NothingDesktopOS_InstantLaunch` dengan privilege **`/RL HIGHEST`** (1x UAC saat install/update, selanjutnya otomatis tanpa pop-up saat nyalain PC) sehingga keyboard hook (`WH_KEYBOARD_LL`) tidak lagi diblokir Windows UIPI saat game Administrator fokus — 100% aman dari Vanguard (tanpa DLL injection).
+- **Shortcut Geser & Tata Jendela App ala Mac (`Ctrl+Alt+Panah`):**
+  - **`Ctrl + Alt + ←`** — Geser & tempel jendela aktif ke **Setengah Kiri** layar.
+  - **`Ctrl + Alt + →`** — Geser & tempel jendela aktif ke **Setengah Kanan** layar.
+  - **`Ctrl + Alt + ↑`** (atau **`Ctrl + Alt + Enter`**) — **Maksimalkan (Penuh)** jendela aktif.
+  - **`Ctrl + Alt + ↓`** — **Tengahkan / Restore** jendela aktif (`74% × 80%`).
+  - **`Ctrl + Alt + Shift + ← / →`** — Pindahkan jendela aktif ke **Monitor Sebelumnya / Berikutnya** (multi-monitor).
+- **Windows Debloat — Full Debloat & Customize (`Settings → Windows Debloat`):**
+  - Mode **`FULL DEBLOAT`** (1 klik) untuk menonaktifkan 8 grup app bawaan Windows (*Bing News/Weather, Xbox Game Bar/TCUI, Clipchamp/Solitaire, Cortana/Teams, Feedback/Tips, Maps/Mail, Quick Assist/Dev Home, Phone Link/Office Hub*) + 8 services & tweaks (*DiagTrack, SysMain, Windows Search, MapsBroker, RetailDemo/WER, Fax/RemoteRegistry, Widgets/Copilot, Telemetry/Bg Apps*).
+  - Mode **`CUSTOMIZE`** (checklist interaktif 2 kolom) agar user bisa memilih sendiri app dan service mana saja yang ingin dinonaktifkan.
+  - 100% aman & reversible: tidak pernah menyentuh Microsoft Store, Snipping Tool, Photos, Calculator, Terminal, Defender, maupun Riot Vanguard; status asli semua service otomatis di-backup di `%APPDATA%\NothingDesktopOS\debloat-services-backup.json` dan bisa dikembalikan lewat **`RESTORE DEFAULTS`**.
+- **Perbaikan Stabilitas GPU:**
+  - Mengamankan cache SVG di `src/gpu.rs` dengan `try_borrow()` / `try_borrow_mut()` agar tidak bisa panic `RefCell already borrowed`.
+
+---
+
 ## v1.2.4 — 2 Januari 2027
 **Installer:** `dist\NothingDesktopOS-Setup-v1.2.4.exe`
 

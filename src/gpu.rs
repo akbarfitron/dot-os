@@ -363,7 +363,11 @@ impl SvgIconCache {
         tint_hex: &str,
     ) -> bool {
         let key = (name.to_lowercase(), tint_hex.to_string());
-        let cached = self.doc_cache.borrow().get(&key).cloned();
+        let cached = self
+            .doc_cache
+            .try_borrow()
+            .ok()
+            .and_then(|map| map.get(&key).cloned());
         let (svg_doc, native_vp) = if let Some(cached) = cached {
             cached
         } else {
@@ -403,9 +407,9 @@ impl SvgIconCache {
                 };
                 doc
             };
-            self.doc_cache
-                .borrow_mut()
-                .insert(key, (created.clone(), vp_sz));
+            if let Ok(mut map) = self.doc_cache.try_borrow_mut() {
+                map.insert(key, (created.clone(), vp_sz));
+            }
             (created, vp_sz)
         };
 
