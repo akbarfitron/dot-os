@@ -5,6 +5,18 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.10 — 2 Januari 2027
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.10.exe`
+
+### Upgrade Full Debloat — Aman untuk Notifikasi + Matikan Iklan Windows & GameDVR
+- **Notifikasi Windows & WA 100% Aman Saat Full Debloat (`src/optimizer.rs`):**
+  - Menghapus `DisableBackgroundApps` (`GlobalUserDisabled = 1`) dari preset Debloat agar notifikasi background aplikasi Windows & WA tidak pernah terhambat.
+- **Full Debloat Kini Lebih Lengkap & Tetap 100% Reversible:**
+  - Menambahkan **`DisableWindowsAds`** (`ContentDeliveryManager` — matikan iklan Start Menu/Lockscreen, saran, dan auto-install app diam-diam) dan **`DisableGameDvr`** (`GameDVR_Enabled = 0`, `AppCaptureEnabled = 0` — meringankan beban GPU/FPS saat gaming).
+  - Seluruh nilai asli otomatis disimpan di `optimizer-backup.json` dan dapat dipulihkan 1 klik lewat **`RESTORE DEFAULTS`**.
+
+---
+
 ## v1.2.9 — 2 Januari 2027
 **Installer:** `dist\NothingDesktopOS-Setup-v1.2.9.exe`
 

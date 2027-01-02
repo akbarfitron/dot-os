@@ -42,12 +42,27 @@ const VAL_ALLOW_TELEMETRY: &str = "AllowTelemetry";
 const PATH_WINLOGON: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const VAL_SHELL: &str = "Shell";
 
+const PATH_CONTENT_DELIVERY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager";
+const VAL_SILENT_APPS: &str = "SilentInstalledAppsEnabled";
+const VAL_SYSTEM_SUGGESTIONS: &str = "SystemPaneSuggestionsEnabled";
+const VAL_SOFT_LANDING: &str = "SoftLandingEnabled";
+const VAL_START_ADS_338388: &str = "SubscribedContent-338388Enabled";
+const VAL_START_ADS_338389: &str = "SubscribedContent-338389Enabled";
+
+const PATH_GAME_CONFIG_STORE: &str = r"System\GameConfigStore";
+const VAL_GAMEDVR_ENABLED: &str = "GameDVR_Enabled";
+const PATH_GAME_DVR: &str = r"Software\Microsoft\Windows\CurrentVersion\GameDVR";
+const VAL_APP_CAPTURE_ENABLED: &str = "AppCaptureEnabled";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TweakId {
     DisableWidgetsWebView2,
     DisableCopilot,
     DisableTelemetry,
     DisableBackgroundApps,
+    DisableWindowsAds,
+    DisableGameDvr,
     ShellReplaceExplorer,
 }
 
@@ -58,6 +73,16 @@ pub struct OptimizerBackup {
     pub background_apps_disabled: Option<u32>,
     pub telemetry_level: Option<u32>,
     pub winlogon_shell: Option<String>,
+    #[serde(default)]
+    pub silent_apps_enabled: Option<u32>,
+    #[serde(default)]
+    pub system_suggestions_enabled: Option<u32>,
+    #[serde(default)]
+    pub soft_landing_enabled: Option<u32>,
+    #[serde(default)]
+    pub gamedvr_enabled: Option<u32>,
+    #[serde(default)]
+    pub app_capture_enabled: Option<u32>,
 }
 
 impl OptimizerBackup {
@@ -69,6 +94,11 @@ impl OptimizerBackup {
             background_apps_disabled: Some(0),
             telemetry_level: Some(3),
             winlogon_shell: Some("explorer.exe".to_string()),
+            silent_apps_enabled: Some(1),
+            system_suggestions_enabled: Some(1),
+            soft_landing_enabled: Some(1),
+            gamedvr_enabled: Some(1),
+            app_capture_enabled: Some(1),
         }
     }
 }
@@ -390,6 +420,27 @@ pub fn capture_current_system_state() -> OptimizerBackup {
             VAL_ALLOW_TELEMETRY,
         ),
         winlogon_shell: reg_read_sz(HKEY_CURRENT_USER, PATH_WINLOGON, VAL_SHELL),
+        silent_apps_enabled: reg_read_dword(HKEY_CURRENT_USER, PATH_CONTENT_DELIVERY, VAL_SILENT_APPS),
+        system_suggestions_enabled: reg_read_dword(
+            HKEY_CURRENT_USER,
+            PATH_CONTENT_DELIVERY,
+            VAL_SYSTEM_SUGGESTIONS,
+        ),
+        soft_landing_enabled: reg_read_dword(
+            HKEY_CURRENT_USER,
+            PATH_CONTENT_DELIVERY,
+            VAL_SOFT_LANDING,
+        ),
+        gamedvr_enabled: reg_read_dword(
+            HKEY_CURRENT_USER,
+            PATH_GAME_CONFIG_STORE,
+            VAL_GAMEDVR_ENABLED,
+        ),
+        app_capture_enabled: reg_read_dword(
+            HKEY_CURRENT_USER,
+            PATH_GAME_DVR,
+            VAL_APP_CAPTURE_ENABLED,
+        ),
     }
 }
 
@@ -435,6 +486,43 @@ pub fn apply_tweak(id: TweakId, backup_path: &Path) -> TweakResult {
                 0,
             );
             tweak_result_from_win32(id, st, "Set HKLM AllowTelemetry policy to 0.")
+        }
+        TweakId::DisableWindowsAds => {
+            let st = reg_write_dword(HKEY_CURRENT_USER, PATH_CONTENT_DELIVERY, VAL_SILENT_APPS, 0);
+            let _ = reg_write_dword(
+                HKEY_CURRENT_USER,
+                PATH_CONTENT_DELIVERY,
+                VAL_SYSTEM_SUGGESTIONS,
+                0,
+            );
+            let _ = reg_write_dword(HKEY_CURRENT_USER, PATH_CONTENT_DELIVERY, VAL_SOFT_LANDING, 0);
+            let _ = reg_write_dword(
+                HKEY_CURRENT_USER,
+                PATH_CONTENT_DELIVERY,
+                VAL_START_ADS_338388,
+                0,
+            );
+            let _ = reg_write_dword(
+                HKEY_CURRENT_USER,
+                PATH_CONTENT_DELIVERY,
+                VAL_START_ADS_338389,
+                0,
+            );
+            tweak_result_from_win32(
+                id,
+                st,
+                "Disabled Windows Start/Lockscreen ads & silent auto-installed apps.",
+            )
+        }
+        TweakId::DisableGameDvr => {
+            let st = reg_write_dword(
+                HKEY_CURRENT_USER,
+                PATH_GAME_CONFIG_STORE,
+                VAL_GAMEDVR_ENABLED,
+                0,
+            );
+            let _ = reg_write_dword(HKEY_CURRENT_USER, PATH_GAME_DVR, VAL_APP_CAPTURE_ENABLED, 0);
+            tweak_result_from_win32(id, st, "Disabled Windows GameDVR background capture.")
         }
         TweakId::ShellReplaceExplorer => {
             let shell_exe = std::env::current_exe()
@@ -524,6 +612,41 @@ pub fn restore_all_defaults(backup_path: &Path) -> Vec<TweakResult> {
             PATH_DATA_COLLECTION,
             VAL_ALLOW_TELEMETRY,
             backup.telemetry_level,
+        ),
+        restore_dword(
+            TweakId::DisableWindowsAds,
+            HKEY_CURRENT_USER,
+            PATH_CONTENT_DELIVERY,
+            VAL_SILENT_APPS,
+            backup.silent_apps_enabled,
+        ),
+        restore_dword(
+            TweakId::DisableWindowsAds,
+            HKEY_CURRENT_USER,
+            PATH_CONTENT_DELIVERY,
+            VAL_SYSTEM_SUGGESTIONS,
+            backup.system_suggestions_enabled,
+        ),
+        restore_dword(
+            TweakId::DisableWindowsAds,
+            HKEY_CURRENT_USER,
+            PATH_CONTENT_DELIVERY,
+            VAL_SOFT_LANDING,
+            backup.soft_landing_enabled,
+        ),
+        restore_dword(
+            TweakId::DisableGameDvr,
+            HKEY_CURRENT_USER,
+            PATH_GAME_CONFIG_STORE,
+            VAL_GAMEDVR_ENABLED,
+            backup.gamedvr_enabled,
+        ),
+        restore_dword(
+            TweakId::DisableGameDvr,
+            HKEY_CURRENT_USER,
+            PATH_GAME_DVR,
+            VAL_APP_CAPTURE_ENABLED,
+            backup.app_capture_enabled,
         ),
         restore_sz(
             TweakId::ShellReplaceExplorer,
@@ -924,11 +1047,15 @@ pub const DEBLOAT_SERVICES: [DebloatServiceEntry; 8] = [
         tweaks: &[TweakId::DisableWidgetsWebView2, TweakId::DisableCopilot],
     },
     DebloatServiceEntry {
-        id: "telemetry_bgapps",
-        label_id: "Telemetry & Bg Apps Policy",
-        label_en: "Telemetry & Bg Apps Policy",
+        id: "telemetry_ads_gamedvr",
+        label_id: "Telemetry, Iklan & GameDVR",
+        label_en: "Telemetry, Ads & GameDVR",
         services: &[],
-        tweaks: &[TweakId::DisableTelemetry, TweakId::DisableBackgroundApps],
+        tweaks: &[
+            TweakId::DisableTelemetry,
+            TweakId::DisableWindowsAds,
+            TweakId::DisableGameDvr,
+        ],
     },
 ];
 
@@ -1186,6 +1313,11 @@ mod tests {
             background_apps_disabled: Some(1),
             telemetry_level: Some(0),
             winlogon_shell: Some("nothing-os.exe".to_string()),
+            silent_apps_enabled: Some(0),
+            system_suggestions_enabled: Some(0),
+            soft_landing_enabled: Some(0),
+            gamedvr_enabled: Some(0),
+            app_capture_enabled: Some(0),
         };
         let overwritten = create_backup_if_missing(&backup_path, altered)
             .expect("second call should succeed without error");
@@ -1265,6 +1397,15 @@ mod tests {
                 }
             }
         }
+        // Debloat services/tweaks must NEVER set GlobalUserDisabled=1 (preserves Windows notifications)
+        // and must include Windows Ads + GameDVR cleanup.
+        let all_tweaks: Vec<TweakId> = DEBLOAT_SERVICES
+            .iter()
+            .flat_map(|s| s.tweaks.iter().copied())
+            .collect();
+        assert!(!all_tweaks.contains(&TweakId::DisableBackgroundApps));
+        assert!(all_tweaks.contains(&TweakId::DisableWindowsAds));
+        assert!(all_tweaks.contains(&TweakId::DisableGameDvr));
 
         // Service backup file never overwrites original snapshot.
         let dir = temp_test_dir("svc_backup");

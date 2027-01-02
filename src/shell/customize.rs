@@ -1484,7 +1484,7 @@ impl CustomizeStudio {
                         ),
                         (
                             tr(self.lang, "8 SERVICES & TWEAKS", "8 SERVICES & TWEAKS"),
-                            "• DiagTrack Telemetry\n• SysMain (Superfetch)\n• Windows Search Index\n• Maps & Location Broker\n• Retail Demo & Error Rep.\n• Fax & Remote Registry\n• Widgets WebView2 & Copilot\n• Telemetry & Bg Apps Policy",
+                            "• DiagTrack Telemetry\n• SysMain (Superfetch)\n• Windows Search Index\n• Maps & Location Broker\n• Retail Demo & Error Rep.\n• Fax & Remote Registry\n• Widgets WebView2 & Copilot\n• Telemetry, Ads & GameDVR",
                         ),
                     ];
                     for (i, (title, body)) in cards_info.iter().enumerate() {
