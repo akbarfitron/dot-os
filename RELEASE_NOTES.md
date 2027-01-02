@@ -5,6 +5,16 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.7 — 2 Januari 2027
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.7.exe`
+
+### Fallback Gaming `GetAsyncKeyState` (Tembus Blokir Hook Anti-Cheat)
+- **Deteksi `Win`, `Alt+Tab`, & `Volume` via `GetAsyncKeyState` saat Game Fullscreen (`src/input.rs`, `src/main.rs`):**
+  - Menambahkan `GameKeyFallback` read-only yang otomatis aktif **hanya** saat game fullscreen fokus dan `WH_KEYBOARD_LL` diblokir oleh anti-cheat kernel (seperti Riot Vanguard).
+  - Otomatis deduplikasi (`200ms` window) terhadap `WH_KEYBOARD_LL` sehingga tidak pernah double-trigger di desktop maupun game non-Vanguard, serta 100% aman dari anti-cheat (tanpa hook tambahan / tanpa DLL injection).
+
+---
+
 ## v1.2.6 — 2 Januari 2027
 **Installer:** `dist\NothingDesktopOS-Setup-v1.2.6.exe`
 

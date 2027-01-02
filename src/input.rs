@@ -1,9 +1,10 @@
 //! Dedicated `THREAD_PRIORITY_TIME_CRITICAL` `WH_KEYBOARD_LL` thread with zero-blocking hook dispatch.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::{
@@ -73,6 +74,15 @@ static GAME_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
 static ALT_TAB_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WIN_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_COMBO_USED: AtomicBool = AtomicBool::new(false);
+static HOOK_EPOCH: OnceLock<Instant> = OnceLock::new();
+static LAST_HOOK_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    HOOK_EPOCH
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
 
 fn tx_slot() -> &'static Mutex<Option<Sender<HotkeyEvent>>> {
     HOOK_TX.get_or_init(|| Mutex::new(None))
@@ -303,6 +313,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if code >= 0 {
+        LAST_HOOK_MS.store(now_ms(), Ordering::Relaxed);
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let msg = wparam.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
@@ -513,6 +524,122 @@ impl Drop for KeyboardHookHandle {
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
         }
+    }
+}
+
+/// Read-only `GetAsyncKeyState` fallback poller used only when a fullscreen anti-cheat game
+/// (e.g. VALORANT / Riot Vanguard) suppresses `WH_KEYBOARD_LL` callbacks.
+/// Automatically stays silent whenever `WH_KEYBOARD_LL` has fired within the last 200ms.
+#[derive(Debug, Default)]
+pub struct GameKeyFallback {
+    prev_win: bool,
+    win_combo: bool,
+    prev_alt: bool,
+    prev_tab: bool,
+    prev_vol_up: bool,
+    prev_vol_down: bool,
+    prev_vol_mute: bool,
+}
+
+impl GameKeyFallback {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_raw(
+        &mut self,
+        win: bool,
+        alt: bool,
+        tab: bool,
+        shift: bool,
+        ctrl: bool,
+        vol_up: bool,
+        vol_down: bool,
+        vol_mute: bool,
+        alt_tab_open: bool,
+        hook_recently_active: bool,
+    ) -> Vec<HotkeyEvent> {
+        let mut out = Vec::new();
+        if hook_recently_active {
+            self.prev_win = win;
+            self.win_combo = false;
+            self.prev_alt = alt;
+            self.prev_tab = tab;
+            self.prev_vol_up = vol_up;
+            self.prev_vol_down = vol_down;
+            self.prev_vol_mute = vol_mute;
+            return out;
+        }
+
+        if win {
+            if !self.prev_win {
+                self.win_combo = false;
+            }
+            if alt || ctrl || shift || tab {
+                self.win_combo = true;
+            }
+        } else if self.prev_win && !self.win_combo {
+            out.push(HotkeyEvent::OpenAppLibrary);
+        }
+
+        if alt && !ctrl && tab && !self.prev_tab {
+            out.push(if shift {
+                HotkeyEvent::AltTabPrev
+            } else {
+                HotkeyEvent::AltTabNext
+            });
+        } else if !alt && self.prev_alt && alt_tab_open {
+            out.push(HotkeyEvent::AltTabCommit);
+        }
+
+        if vol_up && !self.prev_vol_up {
+            out.push(HotkeyEvent::VolumeUp);
+        }
+        if vol_down && !self.prev_vol_down {
+            out.push(HotkeyEvent::VolumeDown);
+        }
+        if vol_mute && !self.prev_vol_mute {
+            out.push(HotkeyEvent::VolumeMute);
+        }
+
+        self.prev_win = win;
+        self.prev_alt = alt;
+        self.prev_tab = tab;
+        self.prev_vol_up = vol_up;
+        self.prev_vol_down = vol_down;
+        self.prev_vol_mute = vol_mute;
+        out
+    }
+
+    /// Polls live key state via read-only `GetAsyncKeyState` (zero hooks, anti-cheat safe).
+    pub fn poll(&mut self, alt_tab_open: bool) -> Vec<HotkeyEvent> {
+        let hook_recent = now_ms().saturating_sub(LAST_HOOK_MS.load(Ordering::Relaxed)) < 200;
+        let is_down = |vk: u16| unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
+        let win = is_down(VK_LWIN.0) || is_down(VK_RWIN.0);
+        let alt = is_down(VK_LMENU.0) || is_down(VK_RMENU.0) || is_down(VK_MENU.0);
+        let tab = is_down(VK_TAB.0);
+        let shift = is_down(VK_SHIFT.0);
+        let ctrl = is_down(VK_CONTROL.0);
+        let vol_up = is_down(VK_VOLUME_UP.0);
+        let vol_down = is_down(VK_VOLUME_DOWN.0);
+        let vol_mute = is_down(VK_VOLUME_MUTE.0);
+        self.step_raw(
+            win,
+            alt,
+            tab,
+            shift,
+            ctrl,
+            vol_up,
+            vol_down,
+            vol_mute,
+            alt_tab_open,
+            hook_recent,
+        )
     }
 }
 
@@ -762,5 +889,47 @@ mod tests {
             Some(None)
         );
         assert_eq!(classify_volume_key(b'A' as u16, true, false), None);
+    }
+
+    #[test]
+    fn game_key_fallback_triggers_when_hook_blocked_and_dedups_when_hook_active() {
+        let mut fb = GameKeyFallback::new();
+
+        // While WH_KEYBOARD_LL is active, fallback emits nothing.
+        assert!(fb
+            .step_raw(true, false, false, false, false, false, false, false, false, true)
+            .is_empty());
+        assert!(fb
+            .step_raw(false, false, false, false, false, false, false, false, false, true)
+            .is_empty());
+
+        // When Vanguard blocks WH_KEYBOARD_LL (hook_recently_active = false):
+        // Standalone Win press + release opens Start Menu.
+        assert!(fb
+            .step_raw(true, false, false, false, false, false, false, false, false, false)
+            .is_empty());
+        assert_eq!(
+            fb.step_raw(false, false, false, false, false, false, false, false, false, false),
+            vec![HotkeyEvent::OpenAppLibrary]
+        );
+
+        // Alt+Tab triggers AltTabNext, then releasing Alt commits.
+        assert_eq!(
+            fb.step_raw(false, true, true, false, false, false, false, false, false, false),
+            vec![HotkeyEvent::AltTabNext]
+        );
+        assert_eq!(
+            fb.step_raw(false, false, false, false, false, false, false, false, true, false),
+            vec![HotkeyEvent::AltTabCommit]
+        );
+
+        // Volume Up rising edge emits VolumeUp once (held stays silent).
+        assert_eq!(
+            fb.step_raw(false, false, false, false, false, true, false, false, false, false),
+            vec![HotkeyEvent::VolumeUp]
+        );
+        assert!(fb
+            .step_raw(false, false, false, false, false, true, false, false, false, false)
+            .is_empty());
     }
 }

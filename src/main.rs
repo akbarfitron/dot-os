@@ -46,7 +46,7 @@ use nothing_os::gpu::{
     is_fullscreen_game_active, point_hits_desktop_or_hwnd, GpuContext, OverlaySurface,
     SvgIconCache,
 };
-use nothing_os::input::{HotkeyEvent, KeyboardHookHandle};
+use nothing_os::input::{GameKeyFallback, HotkeyEvent, KeyboardHookHandle};
 use nothing_os::optimizer::{
     apply_tweak, default_backup_path, restore_all_defaults, restore_debloat_defaults, run_debloat,
     ShellGuard, TweakId,
@@ -1124,6 +1124,7 @@ fn main() {
     spawn_startup_update_check(update_tx.clone());
     let mut pending_update: Option<UpdateInfo> = None;
     let (kbd_hook, kbd_rx) = KeyboardHookHandle::spawn();
+    let mut game_key_fallback = GameKeyFallback::new();
     let mut last_tick = Instant::now();
     let mut last_topmost_assert = Instant::now();
     let mut last_running_refresh = Instant::now() - Duration::from_secs(5);
@@ -2117,8 +2118,18 @@ fn main() {
             break;
         }
 
-        // 2. Drain dedicated WH_KEYBOARD_LL hotkey events
+        // 2. Drain dedicated WH_KEYBOARD_LL hotkey events (+ read-only GetAsyncKeyState fallback
+        // when a fullscreen anti-cheat game like VALORANT suppresses WH_KEYBOARD_LL).
+        let mut pending_hotkeys: Vec<HotkeyEvent> = Vec::new();
         while let Ok(ev) = kbd_rx.try_recv() {
+            pending_hotkeys.push(ev);
+        }
+        if fullscreen_game_now {
+            pending_hotkeys.extend(game_key_fallback.poll(alt_tab.open));
+        } else {
+            game_key_fallback.reset();
+        }
+        for ev in pending_hotkeys {
             dirty = true;
             match ev {
                 HotkeyEvent::EmergencyRestoreExplorer => {
