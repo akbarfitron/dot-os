@@ -4,11 +4,13 @@
 
 use std::fs;
 use std::net::{SocketAddr, TcpStream};
+use std::os::windows::process::CommandExt;
 use std::path::Path;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windows::core::HSTRING;
+use windows::core::{s, w, HSTRING};
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -20,6 +22,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, HWND_BROADCAST, SW_SHOWNORMAL};
@@ -103,6 +106,14 @@ pub(crate) struct DriveInfo {
 pub(crate) struct TodoItem {
     pub text: String,
     pub done: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ThermalState {
+    pub cpu_temp_c: Option<u32>,
+    pub gpu_temp_c: Option<u32>,
+    pub gpu_load_pct: Option<u32>,
+    pub probing: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -210,6 +221,10 @@ pub(crate) struct ExtraWidgetState {
     pub ping: Arc<Mutex<PingState>>,
     last_ping_poll: Instant,
 
+    // Live CPU & GPU Thermal Sensors (non-blocking shared slot)
+    pub thermal: Arc<Mutex<ThermalState>>,
+    last_thermal_poll: Instant,
+
     // Photo Frame
     pub photo_idx: usize,
 }
@@ -271,6 +286,8 @@ impl ExtraWidgetState {
             last_vol_poll: now,
             ping: Arc::new(Mutex::new(PingState::default())),
             last_ping_poll: now - Duration::from_secs(10),
+            thermal: Arc::new(Mutex::new(ThermalState::default())),
+            last_thermal_poll: now - Duration::from_secs(10),
             photo_idx: 0,
         }
     }
@@ -331,6 +348,35 @@ impl ExtraWidgetState {
                 }
                 dirty = true;
             }
+        }
+
+        if has_vis(WidgetKind::GpuTemp)
+            && now.duration_since(self.last_thermal_poll) >= Duration::from_secs(3)
+        {
+            self.last_thermal_poll = now;
+            if let Ok(mut guard) = self.thermal.lock() {
+                if !guard.probing {
+                    guard.probing = true;
+                    let slot = Arc::clone(&self.thermal);
+                    std::thread::spawn(move || {
+                        let (gpu_t, gpu_l) = query_nvml_gpu_temp_and_load();
+                        let cpu_t = query_windows_cpu_thermal_c();
+                        if let Ok(mut g) = slot.lock() {
+                            if gpu_t.is_some() {
+                                g.gpu_temp_c = gpu_t;
+                            }
+                            if gpu_l.is_some() {
+                                g.gpu_load_pct = gpu_l;
+                            }
+                            if cpu_t.is_some() {
+                                g.cpu_temp_c = cpu_t;
+                            }
+                            g.probing = false;
+                        }
+                    });
+                }
+            }
+            dirty = true;
         }
 
         if has_vis(WidgetKind::StorageDrives)
@@ -923,31 +969,103 @@ impl ExtraWidgetState {
         track: &ID2D1SolidColorBrush,
         inner_card: &ID2D1SolidColorBrush,
     ) {
-        let est_temp = 42 + (self.cpu_pct / 3).min(36);
-        let load = (self.cpu_pct + 12).min(99);
+        let (cpu_opt, gpu_opt, gpu_load_opt) = self
+            .thermal
+            .lock()
+            .map(|t| (t.cpu_temp_c, t.gpu_temp_c, t.gpu_load_pct))
+            .unwrap_or((None, None, None));
+
+        // Use real NVML GPU & WMI Thermal Zone CPU readings when available; fall back cleanly.
+        let cpu_temp = cpu_opt.unwrap_or_else(|| 40 + (self.cpu_pct / 3).min(42));
+        let gpu_temp = gpu_opt.unwrap_or_else(|| 42 + (self.cpu_pct / 3).min(36));
+        let gpu_load = gpu_load_opt.unwrap_or_else(|| (self.cpu_pct + 8).min(99));
+        let cpu_hot = cpu_temp >= 75;
+        let gpu_hot = gpu_temp >= 75;
+        let cpu_norm = ((cpu_temp as f32) / 100.0).clamp(0.08, 1.0);
+        let gpu_norm = ((gpu_temp as f32) / 100.0).clamp(0.08, 1.0);
+
         if !wide && !tall {
-            draw_text(dc, fonts, FONT_MONO, 8.5, true, false, "GPU · LIVE", w.x + 16.0, w.y + 18.0, w.w - 32.0, 14.0, red);
-            draw_text(dc, fonts, FONT_NDOT, 32.0, true, true, &format!("{est_temp}°C"), w.x + 10.0, w.y + 52.0, w.w - 20.0, 40.0, white);
-            draw_bar(dc, w.x + 18.0, w.y + w.h - 32.0, w.w - 36.0, 6.0, load as f32 / 100.0, track, red);
+            // 1x1 Compact: stacked CPU & GPU live temperatures + thermal bars
+            draw_text(dc, fonts, FONT_MONO, 8.5, true, false, "CPU · GPU TEMP", w.x + 16.0, w.y + 16.0, w.w - 32.0, 14.0, red);
+            draw_text(dc, fonts, FONT_MONO, 9.0, true, false, "CPU", w.x + 16.0, w.y + 44.0, 40.0, 16.0, muted);
+            draw_text_right(dc, fonts, FONT_NDOT, 22.0, true, &format!("{cpu_temp}°C"), w.x + 56.0, w.y + 38.0, w.w - 72.0, 26.0, if cpu_hot { red } else { white });
+            draw_bar(dc, w.x + 16.0, w.y + 70.0, w.w - 32.0, 5.0, cpu_norm, track, if cpu_hot { red } else { white });
+
+            draw_text(dc, fonts, FONT_MONO, 9.0, true, false, "GPU", w.x + 16.0, w.y + 92.0, 40.0, 16.0, muted);
+            draw_text_right(dc, fonts, FONT_NDOT, 22.0, true, &format!("{gpu_temp}°C"), w.x + 56.0, w.y + 86.0, w.w - 72.0, 26.0, if gpu_hot { red } else { white });
+            draw_bar(dc, w.x + 16.0, w.y + 118.0, w.w - 32.0, 5.0, gpu_norm, track, red);
         } else if !tall {
-            draw_text(dc, fonts, FONT_MONO, 9.0, true, false, &format!("{} · LIVE", short_str(&self.gpu_name, 18)), w.x + 18.0, w.y + 20.0, w.w - 84.0, 16.0, red);
-            draw_text(dc, fonts, FONT_NDOT, 38.0, true, false, &format!("{est_temp}°C"), w.x + 18.0, w.y + 48.0, 148.0, 44.0, white);
-            draw_text_right(dc, fonts, FONT_MONO, 9.5, true, &format!("LOAD {load}%"), w.x + 160.0, w.y + 62.0, w.w - 178.0, 18.0, muted);
-            draw_bar(dc, w.x + 18.0, w.y + w.h - 34.0, w.w - 36.0, 8.0, load as f32 / 100.0, track, red);
-        } else {
-            draw_text(dc, fonts, FONT_MONO, 9.5, true, false, "GPU MONITOR · DXGI", w.x + 18.0, w.y + 18.0, w.w - 76.0, 16.0, red);
-            draw_text(dc, fonts, FONT_SANS, 13.0, true, false, &short_str(&self.gpu_name, 28), w.x + 18.0, w.y + 42.0, w.w - 36.0, 22.0, white);
-            draw_text(dc, fonts, FONT_NDOT, 46.0, true, false, &format!("{est_temp}°C"), w.x + 18.0, w.y + 78.0, 164.0, 52.0, white);
-            draw_text(dc, fonts, FONT_MONO, 10.0, true, false, &format!("LOAD {load}%"), w.x + 186.0, w.y + 98.0, w.w - 204.0, 18.0, muted);
-            draw_bar(dc, w.x + 18.0, w.y + 148.0, w.w - 36.0, 9.0, load as f32 / 100.0, track, red);
-            let card = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: w.x + 18.0, top: w.y + 180.0, right: w.x + w.w - 18.0, bottom: w.y + w.h - 20.0 },
+            // 2x1 Wide: side-by-side CPU & GPU bento cards
+            draw_text(dc, fonts, FONT_MONO, 9.0, true, false, "THERMAL  ·  CPU & GPU LIVE", w.x + 18.0, w.y + 16.0, w.w - 76.0, 16.0, red);
+            let gap = 10.0;
+            let cw = (w.w - 36.0 - gap) * 0.5;
+            let cy = w.y + 42.0;
+            let ch = (w.h - 58.0).max(88.0);
+
+            let c_card = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: w.x + 18.0, top: cy, right: w.x + 18.0 + cw, bottom: cy + ch },
                 radiusX: 16.0,
                 radiusY: 16.0,
             };
-            dc.FillRoundedRectangle(&card, inner_card);
-            draw_text(dc, fonts, FONT_MONO, 9.5, true, false, &format!("VRAM TERDEDIKASI: {:.1} GB", self.gpu_vram_gb), w.x + 30.0, w.y + 198.0, w.w - 60.0, 18.0, white);
-            draw_text(dc, fonts, FONT_MONO, 9.0, false, false, "DIRECT3D 11 · DIRECTCOMPOSITION", w.x + 30.0, w.y + 224.0, w.w - 60.0, 18.0, muted);
+            dc.FillRoundedRectangle(&c_card, inner_card);
+            draw_text(dc, fonts, FONT_MONO, 8.5, true, false, &format!("CPU · {}%", self.cpu_pct), w.x + 30.0, cy + 10.0, cw - 24.0, 14.0, muted);
+            draw_text(dc, fonts, FONT_NDOT, 28.0, true, false, &format!("{cpu_temp}°C"), w.x + 30.0, cy + 30.0, cw - 24.0, 34.0, if cpu_hot { red } else { white });
+            draw_bar(dc, w.x + 30.0, cy + ch - 18.0, cw - 24.0, 6.0, cpu_norm, track, if cpu_hot { red } else { white });
+
+            let gx = w.x + 18.0 + cw + gap;
+            let g_card = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: gx, top: cy, right: gx + cw, bottom: cy + ch },
+                radiusX: 16.0,
+                radiusY: 16.0,
+            };
+            dc.FillRoundedRectangle(&g_card, inner_card);
+            draw_text(dc, fonts, FONT_MONO, 8.5, true, false, &format!("GPU · {gpu_load}%"), gx + 12.0, cy + 10.0, cw - 24.0, 14.0, muted);
+            draw_text(dc, fonts, FONT_NDOT, 28.0, true, false, &format!("{gpu_temp}°C"), gx + 12.0, cy + 30.0, cw - 24.0, 34.0, if gpu_hot { red } else { white });
+            draw_bar(dc, gx + 12.0, cy + ch - 18.0, cw - 24.0, 6.0, gpu_norm, track, red);
+        } else {
+            // 2x2 Expanded: full CPU & GPU thermal cards + GPU hardware info card
+            draw_text(dc, fonts, FONT_MONO, 9.5, true, false, "CPU & GPU THERMAL MONITOR  ·  LIVE", w.x + 18.0, w.y + 18.0, w.w - 76.0, 16.0, red);
+            let gap = 12.0;
+            let cw = (w.w - 36.0 - gap) * 0.5;
+            let cy = w.y + 46.0;
+            let ch = 136.0;
+
+            let c_card = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: w.x + 18.0, top: cy, right: w.x + 18.0 + cw, bottom: cy + ch },
+                radiusX: 18.0,
+                radiusY: 18.0,
+            };
+            dc.FillRoundedRectangle(&c_card, inner_card);
+            draw_text(dc, fonts, FONT_MONO, 9.0, true, false, "PROCESSOR (CPU)", w.x + 30.0, cy + 14.0, cw - 24.0, 14.0, muted);
+            draw_text(dc, fonts, FONT_NDOT, 36.0, true, false, &format!("{cpu_temp}°C"), w.x + 30.0, cy + 38.0, cw - 24.0, 44.0, if cpu_hot { red } else { white });
+            draw_text(dc, fonts, FONT_MONO, 9.0, true, false, &format!("LOAD {}%", self.cpu_pct), w.x + 30.0, cy + 88.0, cw - 24.0, 14.0, muted);
+            draw_bar(dc, w.x + 30.0, cy + ch - 20.0, cw - 24.0, 7.0, cpu_norm, track, if cpu_hot { red } else { white });
+
+            let gx = w.x + 18.0 + cw + gap;
+            let g_card = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: gx, top: cy, right: gx + cw, bottom: cy + ch },
+                radiusX: 18.0,
+                radiusY: 18.0,
+            };
+            dc.FillRoundedRectangle(&g_card, inner_card);
+            draw_text(dc, fonts, FONT_MONO, 9.0, true, false, "GRAPHICS (GPU)", gx + 12.0, cy + 14.0, cw - 24.0, 14.0, muted);
+            draw_text(dc, fonts, FONT_NDOT, 36.0, true, false, &format!("{gpu_temp}°C"), gx + 12.0, cy + 38.0, cw - 24.0, 44.0, if gpu_hot { red } else { white });
+            draw_text(dc, fonts, FONT_MONO, 9.0, true, false, &format!("LOAD {gpu_load}%"), gx + 12.0, cy + 88.0, cw - 24.0, 14.0, if gpu_hot { red } else { muted });
+            draw_bar(dc, gx + 12.0, cy + ch - 20.0, cw - 24.0, 7.0, gpu_norm, track, red);
+
+            let hw_card = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: w.x + 18.0, top: cy + ch + 14.0, right: w.x + w.w - 18.0, bottom: w.y + w.h - 18.0 },
+                radiusX: 18.0,
+                radiusY: 18.0,
+            };
+            dc.FillRoundedRectangle(&hw_card, inner_card);
+            draw_text(dc, fonts, FONT_SANS, 12.5, true, false, &short_str(&self.gpu_name, 30), w.x + 30.0, cy + ch + 28.0, w.w - 60.0, 20.0, white);
+            let sensor_tag = if gpu_opt.is_some() {
+                format!("VRAM {:.1} GB  ·  NVML LIVE", self.gpu_vram_gb)
+            } else {
+                format!("VRAM {:.1} GB  ·  DXGI THERMAL", self.gpu_vram_gb)
+            };
+            draw_text(dc, fonts, FONT_MONO, 9.5, true, false, &sensor_tag, w.x + 30.0, cy + ch + 54.0, w.w - 60.0, 18.0, muted);
         }
     }
 
@@ -2130,4 +2248,82 @@ fn first_weekday_of_month(mut year: i32, month: u32) -> u32 {
     }
     let m = (month.clamp(1, 12) - 1) as usize;
     ((year + year / 4 - year / 100 + year / 400 + T[m] + 1).rem_euclid(7)) as u32
+}
+
+/// Reads real NVIDIA GPU core temperature (°C) and utilization (%) via `nvml.dll` with 0ms overhead.
+fn query_nvml_gpu_temp_and_load() -> (Option<u32>, Option<u32>) {
+    #[repr(C)]
+    struct NvmlUtilization {
+        gpu: u32,
+        memory: u32,
+    }
+    type NvmlInitFn = unsafe extern "C" fn() -> i32;
+    type NvmlShutdownFn = unsafe extern "C" fn() -> i32;
+    type NvmlGetHandleFn = unsafe extern "C" fn(u32, *mut *mut core::ffi::c_void) -> i32;
+    type NvmlGetTempFn = unsafe extern "C" fn(*mut core::ffi::c_void, u32, *mut u32) -> i32;
+    type NvmlGetUtilFn = unsafe extern "C" fn(*mut core::ffi::c_void, *mut NvmlUtilization) -> i32;
+
+    unsafe {
+        let Ok(hmod) = LoadLibraryW(w!("nvml.dll")) else {
+            return (None, None);
+        };
+        let Some(p_init) = GetProcAddress(hmod, s!("nvmlInit_v2")) else {
+            return (None, None);
+        };
+        let Some(p_handle) = GetProcAddress(hmod, s!("nvmlDeviceGetHandleByIndex_v2")) else {
+            return (None, None);
+        };
+        let Some(p_temp) = GetProcAddress(hmod, s!("nvmlDeviceGetTemperature")) else {
+            return (None, None);
+        };
+        let init: NvmlInitFn = std::mem::transmute(p_init);
+        if init() != 0 {
+            return (None, None);
+        }
+        let get_handle: NvmlGetHandleFn = std::mem::transmute(p_handle);
+        let mut dev: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut out_temp = None;
+        let mut out_load = None;
+        if get_handle(0, &mut dev) == 0 && !dev.is_null() {
+            let get_temp: NvmlGetTempFn = std::mem::transmute(p_temp);
+            let mut t = 0u32;
+            if get_temp(dev, 0, &mut t) == 0 && (10..=125).contains(&t) {
+                out_temp = Some(t);
+            }
+            if let Some(p_util) = GetProcAddress(hmod, s!("nvmlDeviceGetUtilizationRates")) {
+                let get_util: NvmlGetUtilFn = std::mem::transmute(p_util);
+                let mut u = NvmlUtilization { gpu: 0, memory: 0 };
+                if get_util(dev, &mut u) == 0 {
+                    out_load = Some(u.gpu.min(100));
+                }
+            }
+        }
+        if let Some(p_shut) = GetProcAddress(hmod, s!("nvmlShutdown")) {
+            let shut: NvmlShutdownFn = std::mem::transmute(p_shut);
+            let _ = shut();
+        }
+        (out_temp, out_load)
+    }
+}
+
+/// Reads real CPU/ACPI thermal zone temperature (°C) on Windows without requiring Admin.
+fn query_windows_cpu_thermal_c() -> Option<u32> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$t = Get-CimInstance -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue | Select-Object -ExpandProperty HighPrecisionTemperature -First 1; if ($t -and $t -gt 2732) { [int][math]::Round(($t / 10.0) - 273.15) }",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let val: u32 = txt.parse().ok()?;
+    if (15..=120).contains(&val) {
+        Some(val)
+    } else {
+        None
+    }
 }

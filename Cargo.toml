@@ -1,6 +1,6 @@
 [package]
 name = "nothing-os"
-version = "1.2.3"
+version = "1.2.4"
 edition = "2021"
 description = "Nothing Desktop OS — Windows 11/10 native desktop shell suite"
 

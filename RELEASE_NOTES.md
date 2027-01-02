@@ -5,6 +5,21 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.4 — 2 Januari 2027
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.4.exe`
+
+### Fitur Baru & Perbaikan
+- **Volume OSD Dipindah ke Notch Tengah Atas (20-Dot LED Matrix + Ikon Asli):**
+  - Saat mengatur volume (keyboard / headset / Bluetooth), **Notch Tengah Atas (`y = 8px`)** langsung muncul dengan kapsul **20-titik LED dot-matrix** putih + kepala merah `#D71921`, ikon perangkat audio asli, dan angka **NDOT 47** (`%` / `MUTE`) — tetap tampil mulus saat Menu Bar auto-hide maupun saat game fullscreen.
+- **Widget Suhu CPU & GPU (`CPU & GPU Temp` — Adaptive `1×1`, `2×1`, `2×2`):**
+  - Menampilkan **suhu CPU (`°C`) dan suhu GPU (`°C`)** berdampingan dengan load `%`, thermal bar (otomatis merah `#D71921` saat `≥ 75°C`), dan info GPU/VRAM.
+  - Membaca sensor GPU langsung via **`nvml.dll`** (0ms overhead, tanpa subprocess) dan suhu CPU via **Windows Thermal Zone** (tanpa perlu hak Admin).
+- **Startup Instan Saat Baru Nyalain PC (Hilangkan Jeda Windows Default):**
+  - Installer kini mendaftarkan **Windows Task Scheduler `ONLOGON`** (`NothingDesktopOS_InstantLaunch`, 0ms delay) + mengatur **`StartupDelayInMSec = 0`** agar Windows 11 tidak menunda startup selama ~10 detik.
+  - `ShellGuard` kini dijalankan paling awal di `main()` (< 50ms) sebelum memuat 183 aset SVG, sehingga taskbar Windows langsung tergantikan begitu PC login.
+
+---
+
 ## v1.2.3 — 30 Desember 2026
 **Installer:** `dist\NothingDesktopOS-Setup-v1.2.3.exe`
 

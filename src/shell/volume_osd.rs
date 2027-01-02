@@ -15,7 +15,7 @@ use crate::gpu::{hex_color, FontPalette, SvgIconCache, FONT_MONO, FONT_NDOT};
 use crate::motion::Spring1D;
 
 const OSD_HOLD_SECS: f32 = 1.85;
-const OSD_H: f32 = 76.0;
+const OSD_H: f32 = 68.0;
 
 #[derive(Debug, Clone)]
 pub struct VolumeOsd {
@@ -55,7 +55,7 @@ impl VolumeOsd {
         self.muted = muted;
         self.device_icon = device_icon;
         self.device_label = if muted {
-            "AUDIO DIBISUKAN  ·  MUTED".to_string()
+            "AUDIO MUTED".to_string()
         } else {
             format!("{}  ·  OUTPUT", label.to_uppercase())
         };
@@ -80,8 +80,9 @@ impl VolumeOsd {
         self.hold_timer > 0.0 || !self.vis_anim.is_settled() || !self.level_anim.is_settled()
     }
 
-    /// Computes OSD capsule rect `(x, y, w, h)`. When `avoid_top_center` is true (e.g. NotchPopover
-    /// is open at top-center `y = 52..530`), places the OSD at bottom-center so panels never collide.
+    /// Computes Notch Volume Capsule rect `(x, y, w, h)` anchored directly at Top-Center Notch
+    /// (`y = 8.0`) so adjusting volume smoothly pops out the Notch itself. When `avoid_top_center`
+    /// is true (NotchPopover already expanded), places cleanly at bottom-center without collision.
     pub fn osd_rect(&self, avoid_top_center: bool) -> (f32, f32, f32, f32) {
         let alpha = self.vis_anim.value.clamp(0.0, 1.0);
         let w = 440.0_f32.min((self.screen_w as f32 - 32.0).max(320.0));
@@ -90,7 +91,7 @@ impl VolumeOsd {
             let base_y = (self.screen_h as f32 - 140.0).max(58.0);
             base_y + (1.0 - alpha) * 20.0
         } else {
-            58.0 - (1.0 - alpha) * 20.0
+            8.0 - (1.0 - alpha) * 22.0
         };
         (x, y, w, OSD_H)
     }
@@ -150,20 +151,20 @@ impl VolumeOsd {
                     right: x + w,
                     bottom: y + h,
                 },
-                radiusX: 38.0,
-                radiusY: 38.0,
+                radiusX: 34.0,
+                radiusY: 34.0,
             };
             dc.FillRoundedRectangle(&rr, &bg);
             dc.DrawRoundedRectangle(&rr, &border, if self.muted { 1.6 } else { 1.2 }, None);
 
             // Left circular icon badge
-            let icx = x + 38.0;
+            let icx = x + 34.0;
             let icy = y + h * 0.5;
             dc.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: icx, y: icy },
-                    radiusX: 22.0,
-                    radiusY: 22.0,
+                    radiusX: 20.0,
+                    radiusY: 20.0,
                 },
                 if self.muted { &red } else { &white },
             );
@@ -173,7 +174,7 @@ impl VolumeOsd {
                 self.device_icon
             };
             let ico_hex = if self.muted { "#FFFFFF" } else { "#000000" };
-            svgs.draw_icon_alpha(dc, ico_name, icx - 11.0, icy - 11.0, 22.0, ico_hex, alpha);
+            svgs.draw_icon_alpha(dc, ico_name, icx - 10.0, icy - 10.0, 20.0, ico_hex, alpha);
 
             // Device label
             if let Ok(mfmt) = fonts.format(FONT_MONO, 9.5, true, false) {
@@ -183,10 +184,10 @@ impl VolumeOsd {
                     &lu,
                     &mfmt,
                     &D2D_RECT_F {
-                        left: x + 74.0,
-                        top: y + 14.0,
+                        left: x + 68.0,
+                        top: y + 12.0,
                         right: x + w - 96.0,
-                        bottom: y + 32.0,
+                        bottom: y + 28.0,
                     },
                     if self.muted { &red } else { &muted_br },
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -198,8 +199,8 @@ impl VolumeOsd {
             let dots = 20usize;
             let lit_f = (self.level_anim.value.clamp(0.0, 100.0) / 100.0) * dots as f32;
             let lit_cnt = lit_f.round() as usize;
-            let bar_left = x + 78.0;
-            let bar_w = (w - 178.0).max(120.0);
+            let bar_left = x + 72.0;
+            let bar_w = (w - 172.0).max(120.0);
             let step_x = bar_w / (dots - 1) as f32;
             for i in 0..dots {
                 let dx = bar_left + i as f32 * step_x;
@@ -214,9 +215,9 @@ impl VolumeOsd {
                 };
                 dc.FillEllipse(
                     &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: dx, y: y + 48.0 },
-                        radiusX: 3.6,
-                        radiusY: 3.6,
+                        point: D2D_POINT_2F { x: dx, y: y + 43.0 },
+                        radiusX: 3.4,
+                        radiusY: 3.4,
                     },
                     brush,
                 );
@@ -296,13 +297,13 @@ mod tests {
         osd.vis_anim.value = 1.0;
 
         let (_, top_y, _, top_h) = osd.osd_rect(false);
-        assert!((top_y - 58.0).abs() < 0.01);
-        assert_eq!(top_h, 76.0);
+        assert!((top_y - 8.0).abs() < 0.01);
+        assert_eq!(top_h, 68.0);
 
         let (_, bot_y, _, bot_h) = osd.osd_rect(true);
         // NotchPopover spans y = 52..530; bottom-center OSD sits cleanly below it.
         assert!(bot_y >= 540.0, "expected bottom y >= 540, got {bot_y}");
         assert!((bot_y - (1080.0 - 140.0)).abs() < 0.01);
-        assert_eq!(bot_h, 76.0);
+        assert_eq!(bot_h, 68.0);
     }
 }

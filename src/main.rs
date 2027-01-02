@@ -899,7 +899,6 @@ fn main() {
             return;
         }
     };
-    let svgs = load_svg_icons();
     let (mut phys_w, mut phys_h) = screen_dimensions();
     let mut ui_scale = cfg.ui_scale.clamp(0.75, 1.50);
     let (mut screen_w, mut screen_h) = logical_dims(phys_w, phys_h, ui_scale);
@@ -923,6 +922,13 @@ fn main() {
         }
     };
 
+    // Engage ShellGuard IMMEDIATELY (<50ms) BEFORE loading 183 SVG icons & Start Menu shortcuts
+    // so the native Windows taskbar disappears instantly on PC boot!
+    let mut shell_guard = ShellGuard::new();
+    shell_guard.engage_desktop_shell((52.0 * ui_scale).round() as i32, surface.hwnd());
+
+    let svgs = load_svg_icons();
+
     let mut widget_surface = OverlaySurface::new_desktop_layer(
         &gpu,
         "NothingDesktopOS_WidgetLayer_v1",
@@ -933,9 +939,6 @@ fn main() {
         true,
     )
     .ok();
-
-    let mut shell_guard = ShellGuard::new();
-    shell_guard.engage_desktop_shell((52.0 * ui_scale).round() as i32, surface.hwnd());
 
     let mut menubar = SplitMenuBar::new(screen_w);
     let mut dock = DarkGlassDock::new_with_taskbar_pins(screen_w, screen_h, &cfg);

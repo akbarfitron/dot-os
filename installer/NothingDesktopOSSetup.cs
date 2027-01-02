@@ -17,7 +17,7 @@ namespace NothingDesktopOSSetup
     {
         public const string AppName = "Nothing Desktop OS";
         public const string AppExe = "nothing-os.exe";
-        public const string AppVersion = "1.2.3";
+        public const string AppVersion = "1.2.4";
         public const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\NothingDesktopOS";
         public const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -259,6 +259,10 @@ namespace NothingDesktopOSSetup
                 }
             }
 
+            // Register zero-delay ONLOGON Scheduled Task & disable Explorer's artificial 10s
+            // StartupDelayInMSec so DOTS.OS launches immediately when Windows logs in.
+            ConfigureInstantLogonTask(exePath, autoStart);
+
             using (RegistryKey uk = Registry.CurrentUser.CreateSubKey(Program.UninstallKeyPath))
             {
                 if (uk != null)
@@ -277,6 +281,41 @@ namespace NothingDesktopOSSetup
             report(100, "INSTALASI SELESAI", "Nothing Desktop OS siap dipakai.");
             if (launchAfter && File.Exists(exePath))
                 LaunchApp(installDir);
+        }
+
+        public static void ConfigureInstantLogonTask(string exePath, bool enable)
+        {
+            const string taskName = "NothingDesktopOS_InstantLaunch";
+            try
+            {
+                string args = enable
+                    ? "/Create /TN \"" + taskName + "\" /TR \"\\\"" + exePath + "\\\"\" /SC ONLOGON /F"
+                    : "/Delete /TN \"" + taskName + "\" /F";
+                ProcessStartInfo psi = new ProcessStartInfo("schtasks.exe", args)
+                {
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    UseShellExecute = false
+                };
+                using (Process p = Process.Start(psi))
+                {
+                    if (p != null) p.WaitForExit(3000);
+                }
+            }
+            catch { }
+
+            if (enable)
+            {
+                try
+                {
+                    using (RegistryKey ser = Registry.CurrentUser.CreateSubKey(
+                        @"Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize"))
+                    {
+                        if (ser != null) ser.SetValue("StartupDelayInMSec", 0, RegistryValueKind.DWord);
+                    }
+                }
+                catch { }
+            }
         }
 
         public static void LaunchApp(string installDir)
@@ -330,6 +369,7 @@ namespace NothingDesktopOSSetup
                 {
                     if (runKey != null) runKey.DeleteValue(Program.AppName, false);
                 }
+                ConfigureInstantLogonTask("", false);
                 Registry.CurrentUser.DeleteSubKeyTree(Program.UninstallKeyPath, false);
 
                 string cmdArgs = "/C ping 127.0.0.1 -n 2 > nul & rmdir /S /Q \"" + installDir + "\"";
