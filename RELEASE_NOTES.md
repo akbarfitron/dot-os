@@ -5,6 +5,17 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.6 — 2 Januari 2027
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.6.exe`
+
+### Perbaikan Overlay Gaming (`WS_EX_TOPMOST` Windowed Fullscreen)
+- **Z-Order Re-Insertion (`HWND_NOTOPMOST → HWND_TOPMOST`):**
+  - `OverlaySurface::ensure_topmost()` di `src/gpu.rs` kini melakukan re-insert atomik `HWND_NOTOPMOST → HWND_TOPMOST` tanpa mencuri fokus, sehingga **Volume Notch** dan **Notifikasi (WA / Antigravity)** dapat tampil di atas game *Windowed Fullscreen* yang memasang `WS_EX_TOPMOST` sendiri (seperti VALORANT `0x00040008`).
+- **Respon Volume Notch Lebih Cepat (`120ms` WASAPI Poll + `200ms` Topmost Re-Assert):**
+  - Polling perubahan volume Windows dipercepat dari `250ms` ke `120ms` agar indikator Volume Notch langsung muncul responsif saat volume diubah di dalam game bahkan ketika Riot Vanguard memfilter `WH_KEYBOARD_LL`.
+
+---
+
 ## v1.2.5 — 2 Januari 2027
 **Installer:** `dist\NothingDesktopOS-Setup-v1.2.5.exe`
 

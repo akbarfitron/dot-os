@@ -2646,7 +2646,7 @@ fn main() {
 
         // Poll external hardware/HID/ACPI/Bluetooth volume changes and live display resolution/DPI
         // changes every 250ms so switching monitors, ratios, or scaling adapts cleanly without restart.
-        if now.duration_since(last_audio_poll) >= Duration::from_millis(250) {
+        if now.duration_since(last_audio_poll) >= Duration::from_millis(120) {
             last_audio_poll = now;
             shell_guard.keep_taskbar_hidden();
             let (cur_w, cur_h) = screen_dimensions();
@@ -2723,7 +2723,7 @@ fn main() {
             || volume_osd.is_active()
             || start_menu.open
             || spotlight.open)
-            && now.duration_since(last_topmost_assert) >= Duration::from_millis(500)
+            && now.duration_since(last_topmost_assert) >= Duration::from_millis(200)
         {
             surface.ensure_topmost();
             last_topmost_assert = now;

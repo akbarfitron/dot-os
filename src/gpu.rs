@@ -58,7 +58,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsZoomed, LoadCursorW, RegisterClassExW, SetCursor,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE,
     GW_HWNDPREV, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WINDOWPOS,
     WM_MOUSEACTIVATE, WM_SETCURSOR, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
@@ -816,22 +816,17 @@ impl OverlaySurface {
         })
     }
 
-    /// Re-asserts `HWND_TOPMOST` without activating or stealing focus (keeps Gaming WA toasts
-    /// above Borderless / Windowed Fullscreen games like Valorant).
+    /// Re-inserts `self.hwnd` strictly at the top of the `HWND_TOPMOST` band without stealing
+    /// focus, so Volume Notch & Gaming toasts stay visible above `WS_EX_TOPMOST` Windowed
+    /// Fullscreen games (e.g. VALORANT `0x00040008`).
     pub fn ensure_topmost(&self) {
         if self.desktop_owner.is_some() {
             return;
         }
         unsafe {
-            let _ = SetWindowPos(
-                self.hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            let _ = SetWindowPos(self.hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
         }
     }
 
