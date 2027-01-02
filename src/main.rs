@@ -880,7 +880,7 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
 
     let thumbs = WindowThumbnailCache::new();
     let mut volume_osd = VolumeOsd::new(screen_w, screen_h);
-    let mut app_slide = AppSlideHud::new(screen_w);
+    let mut app_slide = AppSlideHud::new(screen_w, screen_h);
     let mut tray_apps = BackgroundTrayPopover::new(screen_w);
     let mut widgets = DesktopWidgets::new(screen_w, screen_h);
     volume_osd.trigger(72, false, "headphones", "Smoke Audio");
@@ -1038,7 +1038,7 @@ fn main() {
     let mut hidden_apps = HiddenAppsOverlay::new(screen_w);
     let mut tray_apps = BackgroundTrayPopover::new(screen_w);
     let mut volume_osd = VolumeOsd::new(screen_w, screen_h);
-    let mut app_slide = AppSlideHud::new(screen_w);
+    let mut app_slide = AppSlideHud::new(screen_w, screen_h);
     let mut widgets = DesktopWidgets::new(screen_w, screen_h);
     widgets.lang = cfg.language;
     if widget_surface.is_none() {
@@ -3041,6 +3041,7 @@ fn main() {
             || !hidden_apps.anim.is_settled()
             || !tray_apps.anim.is_settled()
             || volume_osd.is_active()
+            || app_slide.is_active()
             || (!fullscreen_game && widgets.is_animating())
             || !alt_tab.anim.is_settled()
             || calc_app.is_animating()

@@ -5,6 +5,17 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.9 — 2 Januari 2027
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.9.exe`
+
+### Animasi Geser App Lebih Halus & Natural (`AppSlideHud` 144fps)
+- **Animasi Masuk/Keluar Lebih Lembut (Tidak Mendadak):**
+  - Menambahkan `app_slide.is_active()` ke loop animasi berkecepatan tinggi (`~144fps / 7ms`), memakai spring lembut (*critically damped* `175 / 26.5`) dengan kurva *smoothstep* opacity, scale-in halus (`0.93 → 1.0`), dan glide turun `20px`.
+- **Geser Horizontal Lebih Terasa ala Mac:**
+  - Jarak luncur ikon diperlebar (`±74px`) dengan clipping bersih di dalam kapsul + efek *distance-based fade & scale* dan sapuan cahaya directional tipis (`~240ms` cubic ease-out) searah perpindahan aplikasi.
+
+---
+
 ## v1.2.8 — 2 Januari 2027
 **Installer:** `dist\NothingDesktopOS-Setup-v1.2.8.exe`
 

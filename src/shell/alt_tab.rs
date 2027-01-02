@@ -6,8 +6,8 @@ use windows::core::PWSTR;
 use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext5, ID2D1RenderTarget, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_ROUNDED_RECT,
+    ID2D1DeviceContext5, ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -929,8 +929,8 @@ pub fn enumerate_switchable_windows() -> Vec<SwitcherWindow> {
 }
 
 /// Mac-style horizontal app slide switcher HUD (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`).
-/// Maintains stable window ordering (like macOS Spaces) so repeated left/right slides
-/// walk cleanly across every open app with a smooth spring horizontal strip.
+/// Maintains stable window ordering (like macOS Spaces) with critically-damped spring physics,
+/// clipped icon-strip glide, and a subtle directional Space-wipe veil.
 #[derive(Debug, Clone)]
 pub struct AppSlideHud {
     pub windows: Vec<SwitcherWindow>,
@@ -938,27 +938,34 @@ pub struct AppSlideHud {
     pub anim: Spring1D,
     pub slide_x: Spring1D,
     pub hold_timer: f32,
+    veil_timer: f32,
+    veil_dir: f32,
     screen_w: u32,
+    screen_h: u32,
 }
 
 impl AppSlideHud {
-    pub fn new(screen_w: u32) -> Self {
+    pub fn new(screen_w: u32, screen_h: u32) -> Self {
         Self {
             windows: Vec::new(),
             active_idx: 0,
             anim: Spring1D::new(0.0),
             slide_x: Spring1D::new(0.0),
             hold_timer: 0.0,
-            screen_w,
+            veil_timer: 0.0,
+            veil_dir: 1.0,
+            screen_w: screen_w.max(640),
+            screen_h: screen_h.max(480),
         }
     }
 
-    pub fn set_screen_size(&mut self, screen_w: u32) {
+    pub fn set_screen_size(&mut self, screen_w: u32, screen_h: u32) {
         self.screen_w = screen_w.max(640);
+        self.screen_h = screen_h.max(480);
     }
 
     pub fn is_active(&self) -> bool {
-        self.hold_timer > 0.0 || self.anim.value > 0.02
+        self.hold_timer > 0.0 || self.veil_timer > 0.0 || self.anim.value > 0.015
     }
 
     pub fn slide_step(&mut self, dir: i32, current_fg_hwnd: isize) -> Option<isize> {
@@ -992,9 +999,13 @@ impl AppSlideHud {
         let target_hwnd = wins[next].hwnd_raw;
         self.windows = wins;
         self.active_idx = next;
-        self.slide_x.value = if dir >= 0 { 44.0 } else { -44.0 };
+        let sign = if dir >= 0 { 1.0 } else { -1.0 };
+        self.slide_x.value = (self.slide_x.value * 0.25 + sign * 74.0).clamp(-110.0, 110.0);
+        self.slide_x.velocity = 0.0;
         self.slide_x.set_target(0.0);
-        self.hold_timer = 1.15;
+        self.veil_dir = sign;
+        self.veil_timer = 0.24;
+        self.hold_timer = 1.25;
         self.anim.set_target(1.0);
         Some(target_hwnd)
     }
@@ -1006,35 +1017,96 @@ impl AppSlideHud {
                 self.anim.set_target(0.0);
             }
         }
+        if self.veil_timer > 0.0 {
+            self.veil_timer = (self.veil_timer - dt).max(0.0);
+        }
         let prev_a = self.anim.value;
         let prev_x = self.slide_x.value;
-        self.anim.step(dt, 420.0, 32.0);
-        self.slide_x.step(dt, 460.0, 34.0);
+        // Soft critically-damped springs for silky macOS-like fade-in/out & horizontal glide.
+        self.anim.step(dt, 175.0, 26.5);
+        self.slide_x.step(dt, 210.0, 28.0);
         (self.anim.value - prev_a).abs() > 0.0005
             || (self.slide_x.value - prev_x).abs() > 0.05
             || self.hold_timer > 0.0
+            || self.veil_timer > 0.0
     }
 
     pub fn render(&self, dc: &ID2D1DeviceContext5, fonts: &FontPalette, svgs: &SvgIconCache) {
-        let alpha = self.anim.value.clamp(0.0, 1.0);
-        if alpha <= 0.02 || self.windows.is_empty() {
+        let raw_a = self.anim.value.clamp(0.0, 1.0);
+        if raw_a <= 0.015 && self.veil_timer <= 0.001 {
             return;
         }
-        let len = self.windows.len();
-        let active = self.active_idx.min(len - 1);
-        let visible = len.min(5);
-        let half = visible / 2;
-        let slot_w = 54.0;
-        let pw = (visible as f32 * slot_w + 56.0).max(210.0);
-        let ph = 72.0;
-        let px = ((self.screen_w as f32) - pw) * 0.5;
-        let py = 84.0 - (1.0 - alpha) * 10.0;
+        let sw = self.screen_w as f32;
+        let sh = self.screen_h as f32;
 
         unsafe {
-            let Ok(bg) = dc.CreateSolidColorBrush(&hex_color(0x0B0B0F, 0.94 * alpha), None) else {
+            // 1. Subtle directional Space-wipe motion veil (gives smooth horizontal slide perception)
+            if self.veil_timer > 0.001 {
+                let p = 1.0 - (self.veil_timer / 0.24).clamp(0.0, 1.0);
+                // Smooth cubic ease-out: 1 - (1 - p)^3
+                let ease = 1.0 - (1.0 - p) * (1.0 - p) * (1.0 - p);
+                let fade = (1.0 - p) * (1.0 - p);
+                let band_w = sw * 0.26;
+                let lead_x = if self.veil_dir >= 0.0 {
+                    sw * (1.0 - ease)
+                } else {
+                    sw * ease - band_w
+                };
+                if let Ok(veil) = dc.CreateSolidColorBrush(&hex_color(0x050508, 0.16 * fade), None)
+                {
+                    dc.FillRectangle(
+                        &D2D_RECT_F {
+                            left: lead_x.max(0.0),
+                            top: 0.0,
+                            right: (lead_x + band_w).min(sw),
+                            bottom: sh,
+                        },
+                        &veil,
+                    );
+                }
+                let edge_x = if self.veil_dir >= 0.0 {
+                    lead_x
+                } else {
+                    lead_x + band_w
+                };
+                if edge_x >= 0.0 && edge_x <= sw {
+                    if let Ok(edge) =
+                        dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.28 * fade), None)
+                    {
+                        dc.FillRectangle(
+                            &D2D_RECT_F {
+                                left: edge_x - 1.0,
+                                top: 0.0,
+                                right: edge_x + 1.0,
+                                bottom: sh,
+                            },
+                            &edge,
+                        );
+                    }
+                }
+            }
+
+            if raw_a <= 0.015 || self.windows.is_empty() {
+                return;
+            }
+            // Smoothstep opacity + gentle drop-in & scale-up so HUD never pops in abruptly.
+            let alpha = raw_a * raw_a * (3.0 - 2.0 * raw_a);
+            let len = self.windows.len();
+            let active = self.active_idx.min(len - 1);
+            let visible = len.min(5);
+            let half = visible / 2;
+            let slot_w = 56.0;
+            let base_pw = (visible as f32 * slot_w + 64.0).max(224.0);
+            let scale = 0.93 + 0.07 * alpha;
+            let pw = base_pw * scale;
+            let ph = 74.0 * scale;
+            let px = (sw - pw) * 0.5;
+            let py = 78.0 - (1.0 - alpha) * 20.0;
+
+            let Ok(bg) = dc.CreateSolidColorBrush(&hex_color(0x0B0B0F, 0.92 * alpha), None) else {
                 return;
             };
-            let Ok(border) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.24 * alpha), None)
+            let Ok(border) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.22 * alpha), None)
             else {
                 return;
             };
@@ -1048,7 +1120,7 @@ impl AppSlideHud {
             else {
                 return;
             };
-            let Ok(card) = dc.CreateSolidColorBrush(&hex_color(0x191920, 0.92 * alpha), None)
+            let Ok(card) = dc.CreateSolidColorBrush(&hex_color(0x191920, 0.88 * alpha), None)
             else {
                 return;
             };
@@ -1060,25 +1132,34 @@ impl AppSlideHud {
                     right: px + pw,
                     bottom: py + ph,
                 },
-                radiusX: 20.0,
-                radiusY: 20.0,
+                radiusX: 22.0,
+                radiusY: 22.0,
             };
             dc.FillRoundedRectangle(&rr, &bg);
             dc.DrawRoundedRectangle(&rr, &border, 1.0, None);
 
+            // Clip sliding icon strip cleanly inside pill bounds so icons glide in/out smoothly.
+            let clip_rect = D2D_RECT_F {
+                left: px + 14.0,
+                top: py + 4.0,
+                right: px + pw - 14.0,
+                bottom: py + ph - 20.0,
+            };
+            dc.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
             let center_x = px + pw * 0.5;
-            let icon_cy = py + 28.0;
-            for offset in -(half as isize)..=(half as isize) {
-                if visible < 5 && (offset + half as isize) as usize >= visible {
-                    continue;
-                }
+            let icon_cy = py + 28.0 * scale;
+            let span = (half as isize) + 1;
+            for offset in -span..=span {
                 let idx = ((active as isize + offset).rem_euclid(len as isize)) as usize;
-                let is_center = offset == 0;
-                let sx = center_x + (offset as f32) * slot_w + self.slide_x.value;
-                if sx < px + 18.0 || sx > px + pw - 18.0 {
+                let sx = center_x + (offset as f32) * slot_w * scale + self.slide_x.value;
+                let dist = ((sx - center_x).abs() / (slot_w * 2.2)).clamp(0.0, 1.0);
+                let item_alpha = alpha * (1.0 - dist * 0.72);
+                if item_alpha <= 0.04 {
                     continue;
                 }
-                let r = if is_center { 18.0 } else { 14.0 };
+                let is_center = offset == 0;
+                let r = (18.5 - dist * 5.0) * scale;
                 dc.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: D2D_POINT_2F { x: sx, y: icon_cy },
@@ -1099,7 +1180,7 @@ impl AppSlideHud {
                         None,
                     );
                 }
-                let ico_sz = if is_center { 20.0 } else { 16.0 };
+                let ico_sz = (20.5 - dist * 4.5) * scale;
                 let tint = if is_center { "#000000" } else { "#D1D5DB" };
                 let _ = svgs.draw_icon_alpha(
                     dc,
@@ -1108,9 +1189,10 @@ impl AppSlideHud {
                     icon_cy - ico_sz * 0.5,
                     ico_sz,
                     tint,
-                    if is_center { alpha } else { alpha * 0.72 },
+                    item_alpha,
                 );
             }
+            dc.PopAxisAlignedClip();
 
             if let Ok(tfmt) = fonts.format(FONT_MONO, 10.0, true, true) {
                 let raw_name = self.windows[active]
@@ -1125,7 +1207,7 @@ impl AppSlideHud {
                     &tfmt,
                     &D2D_RECT_F {
                         left: px + 12.0,
-                        top: py + 49.0,
+                        top: py + ph - 23.0,
                         right: px + pw - 12.0,
                         bottom: py + ph - 4.0,
                     },
@@ -1162,7 +1244,7 @@ mod tests {
 
     #[test]
     fn app_slide_hud_cycles_stably_left_and_right_like_mac_spaces() {
-        let mut hud = AppSlideHud::new(1920);
+        let mut hud = AppSlideHud::new(1920, 1080);
         let mk = |hwnd: isize, exe: &str| SwitcherWindow {
             hwnd_raw: hwnd,
             title: exe.to_string(),
