@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/akbarfitron/dot-os/releases/latest"><strong>⬇ Download Latest Installer (v1.2.4)</strong></a>
+  <a href="https://github.com/akbarfitron/dot-os/releases/latest"><strong>⬇ Download Latest Installer (v1.2.9)</strong></a>
   &nbsp;·&nbsp;
   <a href="RELEASE_NOTES.md">Release Notes</a>
   &nbsp;·&nbsp;
@@ -82,7 +82,7 @@ Unlike Electron or WebView2 desktop shells that spin up a hidden Chromium browse
 
 - **`<25 MB` idle RAM target** — live process telemetry available in **Settings → Profile & RAM**.
 - **Zero DLL injection** — safe for anti-cheat games, with a dedicated low-latency keyboard hook thread.
-- **`1.48 MB` standalone installer** — includes all 183 SVG icons and 4 bundled Nothing OS fonts offline, with instant `ONLOGON` startup (`0ms` delay).
+- **`1.51 MB` standalone installer** — includes all 183 SVG icons and 4 bundled Nothing OS fonts offline, with instant `ONLOGON` startup (`0ms` delay).
 
 ---
 
@@ -95,6 +95,9 @@ Unlike Electron or WebView2 desktop shells that spin up a hidden Chromium browse
 | **Dynamic Notch** | Live media control (GSMTC) with animated equalizer, **Top-Center 20-dot LED volume capsule**, **WASAPI per-app volume mixer**, scrollable multi-output switcher, Timer, Screen Capture (`ms-screensketch:`), and compact power buttons. |
 | **Dark Glass Dock & Menu Bar** | Windows 11-style multi-window hover preview strip (per-window close & `+ New` / middle-click / Shift+click), **182 solid-fill SVG icons** with 4 style variants, and 4 bundled Nothing OS fonts (`NDOT 47`, `Geist`, `Geist Mono`, `Newsreader`). |
 | **Global UI Scale (`75%–150%`)** | Scale the entire interface cleanly with quick `100%` (1080p), `125%` (2K), and `150%` (4K) presets via Direct2D transform. |
+| **Mac-Style App Switcher & Snap** | Smooth 144fps horizontal **`AppSlideHud`** (`Ctrl+Alt+←/→`) to glide between apps like macOS Spaces, plus window snapping (`Ctrl+Alt+Shift+←/→`, `↑`, `↓`). |
+| **Windows Debloat (Full / Customize)** | Reversible 1-click **Full Debloat** or custom checklist in Settings to disable optional Windows bloatware/services with automatic backup & **Restore Defaults**. |
+| **Gaming-Safe Overlay & Anti-Cheat Fallback** | Atomic topmost Z-order re-insertion, `120ms` volume poll, and read-only `GetAsyncKeyState` fallback so Notch, `Win`, `Alt+Tab` & notifications work over borderless fullscreen games (zero DLL injection). |
 | **Built-in `EN \| ID` Language Switcher** | **English by default.** Switch between English and Indonesian right from the Settings header — covers Settings, Notes, Dock, Notch, Notifications, Start Menu, Spotlight, Calendar, Hidden Apps & Background Tray with no restart. |
 | **Automatic GitHub Update Checks** | Checks GitHub Releases quietly in the background on startup and displays a one-click **`UPDATE vX.Y.Z`** button inside Settings → Profile & RAM. |
 | **Real-Time Universal Notifications** | Streams live Windows notifications (`wpndatabase.db-wal`) for WhatsApp Web, Antigravity, Discord, NVIDIA, Steam, browsers & more with per-app SVG icons + `bell.svg`, Top-Center layout, **`Alt+R`** quick reply, and fullscreen game awareness. |
@@ -107,6 +110,9 @@ Unlike Electron or WebView2 desktop shells that spin up a hidden Chromium browse
 | :--- | :--- |
 | `Alt + Space` | Open Spotlight instant search & calculator |
 | `Win` | Open Start Menu (type immediately to search) |
+| `Ctrl + Alt + ← / →` | Mac-style horizontal app slide switcher (`AppSlideHud`) |
+| `Ctrl + Alt + Shift + ← / →` | Snap active window to left / right half |
+| `Ctrl + Alt + ↑ / ↓` | Maximize / restore active window |
 | `Alt + R` | Quick-reply to WhatsApp notifications in gaming mode |
 | `Ctrl + Alt + Q` | Quit `dot-os` safely |
 
@@ -125,7 +131,7 @@ Automatically downloads the latest release from GitHub, installs per user (no Ad
 ### Manual Installer
 
 1. Go to the [**Releases**](https://github.com/akbarfitron/dot-os/releases/latest) page.
-2. Download **`NothingDesktopOS-Setup-v1.2.4.exe`**.
+2. Download **`NothingDesktopOS-Setup-v1.2.9.exe`**.
 3. Run the installer — bundled fonts and icons install automatically per user.
 4. Starting from `v1.1.2`, future updates are detected automatically inside the app.
 
