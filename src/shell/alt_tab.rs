@@ -928,6 +928,216 @@ pub fn enumerate_switchable_windows() -> Vec<SwitcherWindow> {
     ctx.out
 }
 
+/// Mac-style horizontal app slide switcher HUD (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`).
+/// Maintains stable window ordering (like macOS Spaces) so repeated left/right slides
+/// walk cleanly across every open app with a smooth spring horizontal strip.
+#[derive(Debug, Clone)]
+pub struct AppSlideHud {
+    pub windows: Vec<SwitcherWindow>,
+    pub active_idx: usize,
+    pub anim: Spring1D,
+    pub slide_x: Spring1D,
+    pub hold_timer: f32,
+    screen_w: u32,
+}
+
+impl AppSlideHud {
+    pub fn new(screen_w: u32) -> Self {
+        Self {
+            windows: Vec::new(),
+            active_idx: 0,
+            anim: Spring1D::new(0.0),
+            slide_x: Spring1D::new(0.0),
+            hold_timer: 0.0,
+            screen_w,
+        }
+    }
+
+    pub fn set_screen_size(&mut self, screen_w: u32) {
+        self.screen_w = screen_w.max(640);
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.hold_timer > 0.0 || self.anim.value > 0.02
+    }
+
+    pub fn slide_step(&mut self, dir: i32, current_fg_hwnd: isize) -> Option<isize> {
+        let wins = enumerate_switchable_windows();
+        self.slide_step_with_windows(wins, dir, current_fg_hwnd)
+    }
+
+    pub fn slide_step_with_windows(
+        &mut self,
+        mut wins: Vec<SwitcherWindow>,
+        dir: i32,
+        current_fg_hwnd: isize,
+    ) -> Option<isize> {
+        if wins.is_empty() {
+            return None;
+        }
+        // Stable Space-like order by HWND so sliding right/left walks every open app cleanly.
+        wins.sort_by_key(|w| w.hwnd_raw);
+        let len = wins.len();
+        let cur = wins
+            .iter()
+            .position(|w| w.hwnd_raw == current_fg_hwnd)
+            .unwrap_or_else(|| self.active_idx.min(len - 1));
+        let next = if dir >= 0 {
+            (cur + 1) % len
+        } else if cur == 0 {
+            len - 1
+        } else {
+            cur - 1
+        };
+        let target_hwnd = wins[next].hwnd_raw;
+        self.windows = wins;
+        self.active_idx = next;
+        self.slide_x.value = if dir >= 0 { 44.0 } else { -44.0 };
+        self.slide_x.set_target(0.0);
+        self.hold_timer = 1.15;
+        self.anim.set_target(1.0);
+        Some(target_hwnd)
+    }
+
+    pub fn step(&mut self, dt: f32) -> bool {
+        if self.hold_timer > 0.0 {
+            self.hold_timer = (self.hold_timer - dt).max(0.0);
+            if self.hold_timer == 0.0 {
+                self.anim.set_target(0.0);
+            }
+        }
+        let prev_a = self.anim.value;
+        let prev_x = self.slide_x.value;
+        self.anim.step(dt, 420.0, 32.0);
+        self.slide_x.step(dt, 460.0, 34.0);
+        (self.anim.value - prev_a).abs() > 0.0005
+            || (self.slide_x.value - prev_x).abs() > 0.05
+            || self.hold_timer > 0.0
+    }
+
+    pub fn render(&self, dc: &ID2D1DeviceContext5, fonts: &FontPalette, svgs: &SvgIconCache) {
+        let alpha = self.anim.value.clamp(0.0, 1.0);
+        if alpha <= 0.02 || self.windows.is_empty() {
+            return;
+        }
+        let len = self.windows.len();
+        let active = self.active_idx.min(len - 1);
+        let visible = len.min(5);
+        let half = visible / 2;
+        let slot_w = 54.0;
+        let pw = (visible as f32 * slot_w + 56.0).max(210.0);
+        let ph = 72.0;
+        let px = ((self.screen_w as f32) - pw) * 0.5;
+        let py = 84.0 - (1.0 - alpha) * 10.0;
+
+        unsafe {
+            let Ok(bg) = dc.CreateSolidColorBrush(&hex_color(0x0B0B0F, 0.94 * alpha), None) else {
+                return;
+            };
+            let Ok(border) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, 0.24 * alpha), None)
+            else {
+                return;
+            };
+            let Ok(white) = dc.CreateSolidColorBrush(&hex_color(0xFFFFFF, alpha), None) else {
+                return;
+            };
+            let Ok(muted) = dc.CreateSolidColorBrush(&hex_color(0x9CA3AF, alpha), None) else {
+                return;
+            };
+            let Ok(red) = dc.CreateSolidColorBrush(&hex_color(COLOR_NOTHING_RED, alpha), None)
+            else {
+                return;
+            };
+            let Ok(card) = dc.CreateSolidColorBrush(&hex_color(0x191920, 0.92 * alpha), None)
+            else {
+                return;
+            };
+
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: px,
+                    top: py,
+                    right: px + pw,
+                    bottom: py + ph,
+                },
+                radiusX: 20.0,
+                radiusY: 20.0,
+            };
+            dc.FillRoundedRectangle(&rr, &bg);
+            dc.DrawRoundedRectangle(&rr, &border, 1.0, None);
+
+            let center_x = px + pw * 0.5;
+            let icon_cy = py + 28.0;
+            for offset in -(half as isize)..=(half as isize) {
+                if visible < 5 && (offset + half as isize) as usize >= visible {
+                    continue;
+                }
+                let idx = ((active as isize + offset).rem_euclid(len as isize)) as usize;
+                let is_center = offset == 0;
+                let sx = center_x + (offset as f32) * slot_w + self.slide_x.value;
+                if sx < px + 18.0 || sx > px + pw - 18.0 {
+                    continue;
+                }
+                let r = if is_center { 18.0 } else { 14.0 };
+                dc.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: sx, y: icon_cy },
+                        radiusX: r,
+                        radiusY: r,
+                    },
+                    if is_center { &white } else { &card },
+                );
+                if is_center {
+                    dc.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: sx, y: icon_cy },
+                            radiusX: r + 1.5,
+                            radiusY: r + 1.5,
+                        },
+                        &red,
+                        1.5,
+                        None,
+                    );
+                }
+                let ico_sz = if is_center { 20.0 } else { 16.0 };
+                let tint = if is_center { "#000000" } else { "#D1D5DB" };
+                let _ = svgs.draw_icon_alpha(
+                    dc,
+                    &self.windows[idx].icon_svg,
+                    sx - ico_sz * 0.5,
+                    icon_cy - ico_sz * 0.5,
+                    ico_sz,
+                    tint,
+                    if is_center { alpha } else { alpha * 0.72 },
+                );
+            }
+
+            if let Ok(tfmt) = fonts.format(FONT_MONO, 10.0, true, true) {
+                let raw_name = self.windows[active]
+                    .exe_name
+                    .trim_end_matches(".exe")
+                    .to_uppercase();
+                let label = format!("◀   {raw_name}  ({}/{})   ▶", active + 1, len);
+                let wt: Vec<u16> = label.encode_utf16().collect();
+                ID2D1RenderTarget::DrawText(
+                    dc,
+                    &wt,
+                    &tfmt,
+                    &D2D_RECT_F {
+                        left: px + 12.0,
+                        top: py + 49.0,
+                        right: px + pw - 12.0,
+                        bottom: py + ph - 4.0,
+                    },
+                    &muted,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -948,5 +1158,24 @@ mod tests {
             map_exe_and_title_to_svg("applicationframehost.exe", "WhatsApp"),
             "whatsapp"
         );
+    }
+
+    #[test]
+    fn app_slide_hud_cycles_stably_left_and_right_like_mac_spaces() {
+        let mut hud = AppSlideHud::new(1920);
+        let mk = |hwnd: isize, exe: &str| SwitcherWindow {
+            hwnd_raw: hwnd,
+            title: exe.to_string(),
+            exe_name: exe.to_string(),
+            icon_svg: "monitor".to_string(),
+        };
+        let wins = vec![mk(300, "c.exe"), mk(100, "a.exe"), mk(200, "b.exe")];
+        // From hwnd 100, slide right -> 200 -> 300 -> wraps to 100
+        assert_eq!(hud.slide_step_with_windows(wins.clone(), 1, 100), Some(200));
+        assert_eq!(hud.slide_step_with_windows(wins.clone(), 1, 200), Some(300));
+        assert_eq!(hud.slide_step_with_windows(wins.clone(), 1, 300), Some(100));
+        // From hwnd 100, slide left -> wraps to 300
+        assert_eq!(hud.slide_step_with_windows(wins, -1, 100), Some(300));
+        assert!(hud.is_active());
     }
 }

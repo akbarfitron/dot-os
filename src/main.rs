@@ -16,8 +16,7 @@ use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
@@ -60,7 +59,7 @@ use nothing_os::updater::{
     UpdateInfo, CURRENT_VERSION, GITHUB_REPO,
 };
 use nothing_os::shell::{
-    enumerate_switchable_windows, spawn_wa_notification_watcher, AltTabSwitcher,
+    enumerate_switchable_windows, spawn_wa_notification_watcher, AltTabSwitcher, AppSlideHud,
     BackgroundTrayPopover, ClockPopover, ControlAction, ControlCenter, CustomizeAction,
     CustomizeStudio, DarkGlassDock, DesktopWidgets, DockAction, HiddenAppsAction,
     HiddenAppsOverlay, LockscreenAction, LockscreenOverlay, MenuBarAction, MenuBarState,
@@ -512,25 +511,6 @@ enum WindowSnapMode {
     RightHalf,
     Maximize,
     Center,
-    PrevMonitor,
-    NextMonitor,
-}
-
-unsafe extern "system" fn collect_monitors_proc(
-    hmon: HMONITOR,
-    _hdc: HDC,
-    _rc: *mut RECT,
-    lparam: LPARAM,
-) -> BOOL {
-    let list = &mut *(lparam.0 as *mut Vec<(HMONITOR, RECT)>);
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-        list.push((hmon, mi.rcWork));
-    }
-    BOOL(1)
 }
 
 fn snap_or_move_window(hwnd_raw: isize, mode: WindowSnapMode) {
@@ -557,7 +537,6 @@ fn snap_or_move_window(hwnd_raw: isize, mode: WindowSnapMode) {
         match mode {
             WindowSnapMode::Maximize => {
                 let _ = ShowWindow(hwnd, SW_MAXIMIZE);
-                return;
             }
             WindowSnapMode::LeftHalf => {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -599,47 +578,6 @@ fn snap_or_move_window(hwnd_raw: isize, mode: WindowSnapMode) {
                     ch,
                     SWP_NOZORDER | SWP_SHOWWINDOW,
                 );
-            }
-            WindowSnapMode::PrevMonitor | WindowSnapMode::NextMonitor => {
-                let mut mons: Vec<(HMONITOR, RECT)> = Vec::new();
-                let _ = EnumDisplayMonitors(
-                    HDC::default(),
-                    None,
-                    Some(collect_monitors_proc),
-                    LPARAM(&mut mons as *mut Vec<(HMONITOR, RECT)> as isize),
-                );
-                if mons.len() <= 1 {
-                    let fallback = if matches!(mode, WindowSnapMode::PrevMonitor) {
-                        WindowSnapMode::LeftHalf
-                    } else {
-                        WindowSnapMode::RightHalf
-                    };
-                    snap_or_move_window(hwnd_raw, fallback);
-                    return;
-                }
-                mons.sort_by_key(|(_, r)| (r.left, r.top));
-                let cur_idx = mons.iter().position(|(m, _)| *m == hmon).unwrap_or(0);
-                let next_idx = if matches!(mode, WindowSnapMode::NextMonitor) {
-                    (cur_idx + 1) % mons.len()
-                } else {
-                    (cur_idx + mons.len() - 1) % mons.len()
-                };
-                let dst = mons[next_idx].1;
-                let dw = (dst.right - dst.left).max(400);
-                let dh = (dst.bottom - dst.top).max(300);
-                let mut cur = RECT::default();
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-                let (w, h) = if GetWindowRect(hwnd, &mut cur).is_ok() {
-                    (
-                        (cur.right - cur.left).clamp(480, dw),
-                        (cur.bottom - cur.top).clamp(320, dh),
-                    )
-                } else {
-                    (((dw as f32) * 0.75) as i32, ((dh as f32) * 0.80) as i32)
-                };
-                let x = dst.left + (dw - w) / 2;
-                let y = dst.top + (dh - h) / 2;
-                let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOZORDER | SWP_SHOWWINDOW);
             }
         }
     }
@@ -942,6 +880,7 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
 
     let thumbs = WindowThumbnailCache::new();
     let mut volume_osd = VolumeOsd::new(screen_w, screen_h);
+    let mut app_slide = AppSlideHud::new(screen_w);
     let mut tray_apps = BackgroundTrayPopover::new(screen_w);
     let mut widgets = DesktopWidgets::new(screen_w, screen_h);
     volume_osd.trigger(72, false, "headphones", "Smoke Audio");
@@ -973,6 +912,7 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
         hidden_apps.step(dt);
         tray_apps.step(dt);
         volume_osd.step(dt);
+        let _ = app_slide.step(dt);
         widgets.step(dt);
         alt_tab.step(dt);
         calc_app.step(dt);
@@ -999,6 +939,7 @@ fn run_smoke_test(cfg: &AppConfig) -> i32 {
                 notifications.render_drawer(dc, &gpu.fonts, &svgs, screen_w);
                 notifications.render_gaming_top_left(dc, &gpu.fonts, &svgs, screen_w, false);
                 volume_osd.render(dc, &gpu.fonts, &svgs, notch.open);
+                app_slide.render(dc, &gpu.fonts, &svgs);
                 spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
                 lockscreen.render(dc, &gpu.fonts, &svgs, screen_w, screen_h, &time_hm, &date_line);
                 if let Err(err) = surface.end_draw() {
@@ -1097,6 +1038,7 @@ fn main() {
     let mut hidden_apps = HiddenAppsOverlay::new(screen_w);
     let mut tray_apps = BackgroundTrayPopover::new(screen_w);
     let mut volume_osd = VolumeOsd::new(screen_w, screen_h);
+    let mut app_slide = AppSlideHud::new(screen_w);
     let mut widgets = DesktopWidgets::new(screen_w, screen_h);
     widgets.lang = cfg.language;
     if widget_surface.is_none() {
@@ -2325,6 +2267,22 @@ fn main() {
                     volume_osd.trigger(pct, muted, ico, &lbl);
                     surface.ensure_topmost();
                 }
+                HotkeyEvent::SwitchAppPrev => {
+                    let cur = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
+                    if let Some(target) = app_slide.slide_step(-1, cur) {
+                        restore_foreground(target);
+                        last_external_fg_hwnd = target;
+                        surface.ensure_topmost();
+                    }
+                }
+                HotkeyEvent::SwitchAppNext => {
+                    let cur = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
+                    if let Some(target) = app_slide.slide_step(1, cur) {
+                        restore_foreground(target);
+                        last_external_fg_hwnd = target;
+                        surface.ensure_topmost();
+                    }
+                }
                 HotkeyEvent::SnapWindowLeft => {
                     let target = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
                     snap_or_move_window(target, WindowSnapMode::LeftHalf);
@@ -2340,14 +2298,6 @@ fn main() {
                 HotkeyEvent::SnapWindowDown => {
                     let target = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
                     snap_or_move_window(target, WindowSnapMode::Center);
-                }
-                HotkeyEvent::MoveWindowPrevMonitor => {
-                    let target = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
-                    snap_or_move_window(target, WindowSnapMode::PrevMonitor);
-                }
-                HotkeyEvent::MoveWindowNextMonitor => {
-                    let target = resolve_hideable_target_hwnd(fg_now, last_external_fg_hwnd);
-                    snap_or_move_window(target, WindowSnapMode::NextMonitor);
                 }
                 HotkeyEvent::Quit => {
                     running = false;
@@ -2728,10 +2678,11 @@ fn main() {
             dirty = true;
         }
 
-        // Keep Gaming WA toast, Alt+Tab, Volume OSD, Start Menu, and Spotlight reliably above Borderless / Fullscreen apps.
+        // Keep Gaming WA toast, Alt+Tab, Volume OSD, App Slide HUD, Start Menu, and Spotlight reliably above Borderless / Fullscreen apps.
         if (!notifications.active_toasts.is_empty()
             || alt_tab.open
             || volume_osd.is_active()
+            || app_slide.is_active()
             || start_menu.open
             || spotlight.open)
             && now.duration_since(last_topmost_assert) >= Duration::from_millis(200)
@@ -2763,6 +2714,9 @@ fn main() {
         hidden_apps.step(dt);
         tray_apps.step(dt);
         volume_osd.step(dt);
+        if app_slide.step(dt) {
+            dirty = true;
+        }
         if !fullscreen_game {
             widgets.step(dt);
         }
@@ -3187,6 +3141,7 @@ fn main() {
                     fullscreen_game,
                 );
                 volume_osd.render(dc, &gpu.fonts, &svgs, notch.open);
+                app_slide.render(dc, &gpu.fonts, &svgs);
                 spotlight.render(dc, &gpu.fonts, &svgs, screen_w, screen_h);
                 lockscreen.render(
                     dc,

@@ -18,7 +18,7 @@ pub mod wa_listener;
 pub mod widgets;
 mod widgets_extra;
 
-pub use alt_tab::{enumerate_switchable_windows, AltTabSwitcher};
+pub use alt_tab::{enumerate_switchable_windows, AltTabSwitcher, AppSlideHud};
 pub use audio::AudioDevice;
 pub use clock_popover::ClockPopover;
 pub use control_center::{ControlAction, ControlCenter};

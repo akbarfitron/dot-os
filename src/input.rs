@@ -41,12 +41,12 @@ pub enum HotkeyEvent {
     VolumeUp,
     VolumeDown,
     VolumeMute,
+    SwitchAppPrev,
+    SwitchAppNext,
     SnapWindowLeft,
     SnapWindowRight,
     SnapWindowUp,
     SnapWindowDown,
-    MoveWindowPrevMonitor,
-    MoveWindowNextMonitor,
     EmergencyRestoreExplorer,
     Quit,
     KeyChar(char),
@@ -158,8 +158,8 @@ pub fn classify_key_with_caps(
     if ctrl && alt && shift {
         return match vk {
             x if x == b'R' as u32 => Some(HotkeyEvent::EmergencyRestoreExplorer),
-            x if x == VK_LEFT.0 as u32 => Some(HotkeyEvent::MoveWindowPrevMonitor),
-            x if x == VK_RIGHT.0 as u32 => Some(HotkeyEvent::MoveWindowNextMonitor),
+            x if x == VK_LEFT.0 as u32 => Some(HotkeyEvent::SnapWindowLeft),
+            x if x == VK_RIGHT.0 as u32 => Some(HotkeyEvent::SnapWindowRight),
             _ => None,
         };
     }
@@ -172,8 +172,8 @@ pub fn classify_key_with_caps(
             x if x == b'A' as u32 => Some(HotkeyEvent::OpenAppLibrary),
             x if x == b'W' as u32 => Some(HotkeyEvent::DemoWhatsApp),
             x if x == b'Q' as u32 => Some(HotkeyEvent::Quit),
-            x if x == VK_LEFT.0 as u32 => Some(HotkeyEvent::SnapWindowLeft),
-            x if x == VK_RIGHT.0 as u32 => Some(HotkeyEvent::SnapWindowRight),
+            x if x == VK_LEFT.0 as u32 => Some(HotkeyEvent::SwitchAppPrev),
+            x if x == VK_RIGHT.0 as u32 => Some(HotkeyEvent::SwitchAppNext),
             x if x == VK_UP.0 as u32 || x == VK_RETURN.0 as u32 => Some(HotkeyEvent::SnapWindowUp),
             x if x == VK_DOWN.0 as u32 => Some(HotkeyEvent::SnapWindowDown),
             _ => None,
@@ -679,11 +679,11 @@ mod tests {
         );
         assert_eq!(
             classify_key(VK_LEFT.0 as u32, true, true, false, false),
-            Some(HotkeyEvent::SnapWindowLeft)
+            Some(HotkeyEvent::SwitchAppPrev)
         );
         assert_eq!(
             classify_key(VK_RIGHT.0 as u32, true, true, false, false),
-            Some(HotkeyEvent::SnapWindowRight)
+            Some(HotkeyEvent::SwitchAppNext)
         );
         assert_eq!(
             classify_key(VK_UP.0 as u32, true, true, false, false),
@@ -699,11 +699,11 @@ mod tests {
         );
         assert_eq!(
             classify_key(VK_LEFT.0 as u32, true, true, true, false),
-            Some(HotkeyEvent::MoveWindowPrevMonitor)
+            Some(HotkeyEvent::SnapWindowLeft)
         );
         assert_eq!(
             classify_key(VK_RIGHT.0 as u32, true, true, true, false),
-            Some(HotkeyEvent::MoveWindowNextMonitor)
+            Some(HotkeyEvent::SnapWindowRight)
         );
         // Normal typing passes through untouched when text capture is off.
         assert_eq!(classify_key(b'A' as u32, false, false, false, false), None);

@@ -5,6 +5,21 @@ Setiap revisi menghasilkan file installer baru dengan nomor versi berbeda di fol
 
 ---
 
+## v1.2.8 — 2 Januari 2027
+**Installer:** `dist\NothingDesktopOS-Setup-v1.2.8.exe`
+
+### Geser Pindah App ala Mac (`Ctrl + Alt + ← / →`)
+- **Pindah Aplikasi dengan Geser Horizontal (Tanpa `Alt+Tab`):**
+  - **`Ctrl + Alt + ←`** — Geser pindah langsung ke **Aplikasi Sebelumnya**.
+  - **`Ctrl + Alt + →`** — Geser pindah langsung ke **Aplikasi Berikutnya**.
+  - Urutan aplikasi dikunci stabil seperti **macOS Spaces** (`[App 1] ↔ [App 2] ↔ [App 3]`), dilengkapi kapsul **App Slide HUD** animasi spring horizontal yang otomatis menghilang dalam `1.15s`.
+- **Shortcut Tata Jendela Tetap Tersedia:**
+  - **`Ctrl + Alt + Shift + ← / →`** — Tempel jendela ke **Setengah Kiri / Setengah Kanan**.
+  - **`Ctrl + Alt + ↑`** (atau **`Ctrl + Alt + Enter`**) — **Maksimalkan (Penuh)**.
+  - **`Ctrl + Alt + ↓`** — **Tengahkan / Restore**.
+
+---
+
 ## v1.2.7 — 2 Januari 2027
 **Installer:** `dist\NothingDesktopOS-Setup-v1.2.7.exe`
 
